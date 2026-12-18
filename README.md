@@ -2,6 +2,16 @@
 
 A student-friendly MERN web application based on the three-page P16 Task 1 brief. It includes exactly the 11 requested views, with judge account identity shown on Home, backend-enforced festival rules, searchable event catalog, role-based access, and a seeded three-day festival.
 
+## Live website and testing accounts
+
+Live website: https://university-tech-festival-p16.vercel.app/
+
+| Role | Username / Email | Password |
+|---|---|---|
+| Administrator | admin@festival.test | Same test password submitted privately |
+| Organizer 1 | organizer1@festival.test | Same test password submitted privately |
+| Organizer 2 | organizer2@festival.test | Same test password submitted privately |
+
 ## Start here (Windows)
 
 1. Install **Node.js LTS (20.19+ or 22+)**, **VS Code**, and **Git**.
