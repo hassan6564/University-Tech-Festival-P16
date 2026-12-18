@@ -1,7 +1,18 @@
-export const TOKEN_KEY='p16_session';
-export const session={get:()=>localStorage.getItem(TOKEN_KEY),set:t=>localStorage.setItem(TOKEN_KEY,t),clear:()=>localStorage.removeItem(TOKEN_KEY)};
+export const TOKEN_KEY='token';
+const LEGACY_TOKEN_KEY='p16_session';
+export const tokenStorage={
+  get:()=>{
+    const token=localStorage.getItem(TOKEN_KEY);
+    if(token)return token;
+    const legacyToken=localStorage.getItem(LEGACY_TOKEN_KEY);
+    if(legacyToken){localStorage.setItem(TOKEN_KEY,legacyToken);localStorage.removeItem(LEGACY_TOKEN_KEY);}
+    return legacyToken;
+  },
+  set:token=>{localStorage.setItem(TOKEN_KEY,token);localStorage.removeItem(LEGACY_TOKEN_KEY);},
+  clear:()=>{localStorage.removeItem(TOKEN_KEY);localStorage.removeItem(LEGACY_TOKEN_KEY);}
+};
 export async function api(path, options={}){
-  const token=session.get();
+  const token=tokenStorage.get();
   const res=await fetch('/api'+path,{...options,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...options.headers},body:options.body===undefined?undefined:JSON.stringify(options.body)});
   let data;try{data=await res.json();}catch{throw new Error('Cannot reach the server. Check that the backend is running.');}
   if(!res.ok){const err=new Error(data.message||'Request failed.');err.status=res.status;throw err;}

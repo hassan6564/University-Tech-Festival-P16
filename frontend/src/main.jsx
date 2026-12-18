@@ -2,7 +2,7 @@ import React,{createContext,useContext,useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,Routes,Route,Link,NavLink,Navigate,useNavigate,useParams,useSearchParams,useLocation} from 'react-router-dom';
 import {ArrowRight,ArrowUpRight,CalendarDays,Clock3,Search,Filter,Users as UsersIcon,Menu,X,ChevronLeft,ChevronRight,LogOut,LayoutDashboard,UserRound,CalendarClock,Plus,Code2,Terminal,Layers3,ShieldCheck,Globe2,CheckCircle2,AlertCircle,Inbox,BookOpen,Edit3,Lock,MapPin,GraduationCap,Ticket,MonitorCog} from 'lucide-react';
-import {api,session,TOKEN_KEY,dateLabel,feeLabel,roleLabel} from './api';
+import {api,tokenStorage,TOKEN_KEY,dateLabel,feeLabel,roleLabel} from './api';
 import './styles.css';
 
 const AuthContext=createContext(null);
@@ -11,10 +11,10 @@ const routesByRole={participant:[['/participant','Participant Dashboard'],['/pro
 const destination=role=>routesByRole[role]?.[0]?.[0]||'/';
 function AuthProvider({children}){
   const [user,setUser]=useState(null),[loading,setLoading]=useState(true);
-  useEffect(()=>{let live=true;if(!session.get()){setLoading(false);return;}api('/auth/me').then(u=>live&&setUser(u)).catch(()=>session.clear()).finally(()=>live&&setLoading(false));return()=>{live=false};},[]);
+  useEffect(()=>{let live=true;if(!tokenStorage.get()){setLoading(false);return;}api('/auth/me').then(u=>live&&setUser(u)).catch(()=>tokenStorage.clear()).finally(()=>live&&setLoading(false));return()=>{live=false};},[]);
   useEffect(()=>{const sync=e=>{if(e.key===TOKEN_KEY&&!e.newValue)setUser(null);};window.addEventListener('storage',sync);return()=>window.removeEventListener('storage',sync);},[]);
-  const accept=data=>{session.set(data.token);setUser(data.user);};
-  const signOut=async()=>{try{await api('/auth/logout',{method:'POST'});}finally{session.clear();setUser(null);}};
+  const accept=data=>{tokenStorage.set(data.token);setUser(data.user);};
+  const signOut=async()=>{try{await api('/auth/logout',{method:'POST'});}finally{tokenStorage.clear();setUser(null);}};
   return <AuthContext.Provider value={{user,setUser,loading,accept,signOut}}>{children}</AuthContext.Provider>;
 }
 function Header(){
