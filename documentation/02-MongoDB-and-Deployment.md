@@ -1,6 +1,6 @@
 # MongoDB Atlas + HTTPS deployment
 
-The local demo works immediately, but a real MERN submission must use MongoDB. This guide assumes a hosting service such as Render and a MongoDB Atlas account. Dashboard menu names and free plan availability can change; choose the equivalent option shown in your account.
+The local demo works immediately, but a real MERN submission must use MongoDB. This guide assumes Vercel hosting and a MongoDB Atlas account. Dashboard menu names and free plan availability can change; choose the equivalent option shown in your account.
 
 ## A. Create the actual database
 
@@ -47,28 +47,25 @@ git config --global user.email "your-github-email@example.com"
 ```
 Then repeat the commit and push. Use GitHub authentication when requested. Confirm .env, data and node_modules are NOT in git status/staged files. Copy the exact commit hash after your final push. Never paste secrets into GitHub.
 
-## C. Deploy on Render (one web service for frontend and API)
+## C. Deploy on Vercel (React frontend and Express API function)
 
-1. Sign in at https://render.com and connect GitHub.
-2. Create a Web Service from your private project repository; grant access only to the intended repo. Select branch main.
-3. Runtime: Node. Root directory: repository root (leave blank).
-4. Build Command: npm ci --include=dev && npm run build
-5. Start Command: npm start
-6. Set environment variables in the service settings (NOT in source code):
+1. Sign in at https://vercel.com and connect GitHub.
+2. Import your project repository and select branch main. Root directory: repository root.
+3. The supplied vercel.json sets the build command to npm run build, serves frontend/dist, rewrites /api/* to the Express serverless function in api/index.js, and rewrites other routes to the React app.
+4. Set environment variables in Vercel Project Settings (NOT in source code or GitHub):
    - NODE_ENV=production
    - MONGO_URI=your real Atlas connection URI
-   - JWT_SECRET=your strong random secret
+   - JWT_SECRET=your strong random secret of at least 32 characters
    - ADMIN_PASSWORD=your dedicated admin test password
    - ORGANIZER1_PASSWORD=your dedicated organizer 1 test password
    - ORGANIZER2_PASSWORD=your dedicated organizer 2 test password
    - JUDGE_PASSWORD=your dedicated judge test password
    - PARTICIPANT_PASSWORD=your dedicated participant test password
-7. Set health check path /api/health if available. Choose the plan permitted by your course and account. Deploy.
-8. Once the service is live, open the assigned HTTPS URL. Confirm /api/health responds {"status":"ok"}.
-9. If the database is new, the passwords initialized above are the test credentials. If it already contains the festival, use credentials from the original seed; changing environment variables does not change existing passwords.
-10. If deployment fails, inspect service logs. Typical issues: Atlas IP allowlist, wrong URI/password, absent env vars, insufficient JWT secret, wrong repo branch or missing build step.
+5. Deploy. Once the project is live, open the assigned HTTPS URL. Confirm /api/health responds {"status":"ok"}.
+6. If the database is new, the passwords initialized above are the test credentials. If it already contains the festival, use credentials from the original seed; changing environment variables does not change existing passwords.
+7. If deployment fails, inspect Vercel function logs. Typical issues: Atlas IP allowlist, wrong URI/password, absent env vars, insufficient JWT secret, wrong repo branch or missing build step.
 
-The supplied render.yaml defines comparable settings for Blueprint deployment, but manual web service setup works as well. No separate frontend deployment or CORS setup is required because Express serves the built React app and its API from one origin.
+No separate frontend deployment or CORS setup is required because Vercel serves the React app and Express API function from one origin. The supplied render.yaml remains only as an alternative long-running-server configuration.
 
 ## D. Final verification
 
@@ -82,5 +79,5 @@ The supplied render.yaml defines comparable settings for Blueprint deployment, b
 ## Official references
 - MongoDB Atlas connection guide: https://www.mongodb.com/docs/atlas/connect-to-database-deployment/
 - Atlas IP access list: https://www.mongodb.com/docs/atlas/security/ip-access-list/
-- Render Express deployment: https://render.com/docs/deploy-node-express-app
-- Render build and start commands: https://render.com/docs/deploys
+- Vercel Express deployment: https://vercel.com/docs/frameworks/backend/express
+- Vercel rewrites: https://vercel.com/docs/rewrites
