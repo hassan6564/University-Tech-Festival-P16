@@ -17,10 +17,10 @@ Copy-Item .env.example .env
 ```powershell
 node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 ```
-8. Set ADMIN_PASSWORD, ORGANIZER1_PASSWORD, ORGANIZER2_PASSWORD, JUDGE_PASSWORD, PARTICIPANT_PASSWORD to different private passwords. These initial seed credentials are used only when MongoDB has no p16 aggregate. Keep them out of GitHub and submit only the required administrator/organizer test access through the private submission channel.
+8. Set ADMIN_PASSWORD, ORGANIZER1_PASSWORD, ORGANIZER2_PASSWORD, JUDGE_PASSWORD, PARTICIPANT_PASSWORD to different private passwords. These seed credentials initialize MongoDB and are synced from the environment variables at production startup, so updating a variable and redeploying resets that seed account password. Keep them out of GitHub and submit only the required administrator/organizer test access through the private submission channel.
 9. Stop your demo server, run npm run dev, and confirm Terminal reports MongoDB (not local demo file). Check your database in Atlas. Sign in using the same emails in README but the passwords you set. Sample data seeds automatically the first time.
 
-Important: do not enable SEED_EMPTY for normal submission. SEED_EMPTY=true is an optional learning choice for a new empty database; it creates the accounts but no events, with unlocked dates and an initial-clock configuration. The default seeds the required program. Existing data is never overwritten by seed values.
+Important: do not enable SEED_EMPTY for normal submission. SEED_EMPTY=true is an optional learning choice for a new empty database; it creates the accounts but no events, with unlocked dates and an initial-clock configuration. The default seeds the required program. Existing festival/event data is not overwritten by seed values; only seed-account password hashes sync from the environment variables.
 
 ## B. Create your private GitHub repository
 
@@ -62,7 +62,7 @@ Then repeat the commit and push. Use GitHub authentication when requested. Confi
    - JUDGE_PASSWORD=your dedicated judge test password
    - PARTICIPANT_PASSWORD=your dedicated participant test password
 5. Deploy. Once the project is live, open the assigned HTTPS URL. Confirm /api/health responds {"status":"ok"}.
-6. If the database is new, the passwords initialized above are the test credentials. If it already contains the festival, use credentials from the original seed; changing environment variables does not change existing passwords.
+6. If the database is new, the passwords initialized above are the test credentials. Seed-account passwords sync from these environment variables at production startup; to reset one, update its variable and redeploy.
 7. If deployment fails, inspect Vercel function logs. Typical issues: Atlas IP allowlist, wrong URI/password, absent env vars, insufficient JWT secret, wrong repo branch or missing build step.
 
 No separate frontend deployment or CORS setup is required because Vercel serves the React app and Express API function from one origin. The supplied render.yaml remains only as an alternative long-running-server configuration.

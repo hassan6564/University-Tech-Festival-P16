@@ -4,7 +4,8 @@ import request from 'supertest';
 import {createApp} from '../backend/app.js';
 import {memoryStore} from '../backend/store.js';
 import {randomUUID} from 'node:crypto';
-import {initialData} from '../backend/seed.js';
+import {initialData,syncSeedPasswords} from '../backend/seed.js';
+import {comparePassword} from '../backend/password.js';
 const TEST_PASSWORD=randomUUID();
 const seed=await initialData({demo:true,demoPassword:TEST_PASSWORD});
 const fresh=()=>request(createApp(memoryStore(seed),'test-jwt-secret-do-not-use-in-production'));
@@ -87,4 +88,14 @@ test('Initial setup permits one initial clock configuration and first publicatio
   assert.equal((await api.patch('/api/admin/festival').set('Authorization',admin).send({firstDate:'2027-01-14'})).status,400);
   assert.equal((await api.post('/api/organizer/events/'+created.body.id+'/publish').set('Authorization',organizer)).status,200);
   assert.equal((await api.patch('/api/admin/festival').set('Authorization',admin).send({firstDate:'2027-01-21'})).status,400);
+});
+
+test('Seed passwords sync from deployment environment variables',async()=>{
+  const db=structuredClone(seed);db.sessions=[{id:'old-admin-session',userId:'u1',expiresAt:Date.now()+1000}];
+  const changed=await syncSeedPasswords(db,{ADMIN_PASSWORD:'short-admin',ORGANIZER1_PASSWORD:'short-org1',ORGANIZER2_PASSWORD:'short-org2'});
+  assert.equal(changed,3);
+  assert.equal(await comparePassword('short-admin',db.users[0].passwordHash),true);
+  assert.equal(await comparePassword('short-org1',db.users[1].passwordHash),true);
+  assert.equal(await comparePassword('short-org2',db.users[2].passwordHash),true);
+  assert.equal(db.sessions.length,0);
 });

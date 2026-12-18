@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { initialData } from './seed.js';
+import { initialData, syncSeedPasswords } from './seed.js';
 // A single bounded festival aggregate keeps cross-record rules atomic, including
 // uniqueness, clock changes and workshop overlaps. MongoDB CAS retries prevent races.
 const sub = (fields) => new mongoose.Schema(fields,{_id:false,strict:true});
@@ -31,7 +31,7 @@ export async function openStore({ mongoUri, file, production=false, empty=false 
       const data=await initialData({empty});
       await FestivalDatabase.updateOne({_id:'p16'},{$setOnInsert:{...data,revision:0}},{upsert:true});
     }
-    return {
+    const store = {
       async read(){const { _id,revision,...data }=await FestivalDatabase.findById('p16').lean();return data;},
       async change(fn){
         for(let attempt=0;attempt<12;attempt++){
@@ -43,6 +43,8 @@ export async function openStore({ mongoUri, file, production=false, empty=false 
         throw new Error('Database busy. Please retry.');
       }
     };
+    await store.change(db => syncSeedPasswords(db));
+    return store;
   }
   if (production) throw new Error('MONGO_URI is required in production.');
   await fs.mkdir(path.dirname(file),{recursive:true});

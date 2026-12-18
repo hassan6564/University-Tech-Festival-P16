@@ -1,13 +1,32 @@
-import { hashPassword } from './password.js';
+import { comparePassword, hashPassword } from './password.js';
 import { validateEvent, validateOverlap } from './rules.js';
+export const SEED_ACCOUNTS = [
+  ['admin','Festival Administrator','admin@festival.test','ADMIN_PASSWORD','University of Technology',''],
+  ['organizer','Ayesha Malik','organizer1@festival.test','ORGANIZER1_PASSWORD','University of Technology','A'],
+  ['organizer','Hamza Ali','organizer2@festival.test','ORGANIZER2_PASSWORD','University of Technology','B'],
+  ['judge','Dr. Sara Ahmed','judge@festival.test','JUDGE_PASSWORD','University of Technology','C'],
+  ['participant','Demo Participant','participant@festival.test','PARTICIPANT_PASSWORD','University of Technology','A']
+];
+// Production seed-account passwords are controlled by deployment environment
+// variables. Syncing them at startup lets the owner rotate/reset those test
+// accounts by updating the variables and redeploying, without editing MongoDB.
+export async function syncSeedPasswords(db, env = process.env) {
+  const changedUserIds = [];
+  await Promise.all(SEED_ACCOUNTS.map(async ([, , email, key]) => {
+    const password = env[key];
+    const user = db.users.find(candidate => candidate.email === email);
+    if (!user || typeof password !== 'string' || !password) return;
+    if (await comparePassword(password, user.passwordHash)) return;
+    user.passwordHash = await hashPassword(password);
+    changedUserIds.push(user.id);
+  }));
+  if (changedUserIds.length) {
+    db.sessions = db.sessions.filter(session => !changedUserIds.includes(session.userId));
+  }
+  return changedUserIds.length;
+}
 export async function initialData({ demo = false, empty = false, now = process.env, demoPassword = '' } = {}) {
-  const definitions = [
-    ['admin','Festival Administrator','admin@festival.test','ADMIN_PASSWORD','University of Technology',''],
-    ['organizer','Ayesha Malik','organizer1@festival.test','ORGANIZER1_PASSWORD','University of Technology','A'],
-    ['organizer','Hamza Ali','organizer2@festival.test','ORGANIZER2_PASSWORD','University of Technology','B'],
-    ['judge','Dr. Sara Ahmed','judge@festival.test','JUDGE_PASSWORD','University of Technology','C'],
-    ['participant','Demo Participant','participant@festival.test','PARTICIPANT_PASSWORD','University of Technology','A']
-  ];
+  const definitions = SEED_ACCOUNTS;
   const users = [];
   for (let i=0;i<definitions.length;i++) {
     const [role,name,email,key,university,division] = definitions[i];
