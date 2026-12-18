@@ -4,7 +4,7 @@ import request from 'supertest';
 import {createApp} from '../backend/app.js';
 import {memoryStore} from '../backend/store.js';
 import {randomUUID} from 'node:crypto';
-import {initialData,syncSeedPasswords} from '../backend/seed.js';
+import {initialData,syncSeedEventWindows,syncSeedPasswords} from '../backend/seed.js';
 import {comparePassword} from '../backend/password.js';
 const TEST_PASSWORD=randomUUID();
 const seed=await initialData({demo:true,demoPassword:TEST_PASSWORD});
@@ -98,4 +98,20 @@ test('Seed passwords sync from deployment environment variables',async()=>{
   assert.equal(await comparePassword('short-org1',db.users[1].passwordHash),true);
   assert.equal(await comparePassword('short-org2',db.users[2].passwordHash),true);
   assert.equal(db.sessions.length,0);
+});
+
+
+test('Seed registration windows are at most three days and old live windows migrate',()=>{
+  const threeDays=3*24*60*60*1000;
+  for(const event of seed.events){
+    assert.ok(Date.parse(event.closesAt)-Date.parse(event.opensAt)<=threeDays,event.code);
+  }
+  const db=structuredClone(seed);
+  const old={SEC404:['2027-01-11T09:00','2027-01-14T15:00'],DATA505:['2027-01-12T09:00','2027-01-15T12:00'],CODE606:['2027-01-09T08:00','2027-01-12T10:00'],UX808:['2027-01-13T09:00','2027-01-17T17:00']};
+  for(const event of db.events) if(old[event.code]) [event.opensAt,event.closesAt]=old[event.code];
+  assert.equal(syncSeedEventWindows(db),4);
+  for(const event of db.events){
+    assert.ok(Date.parse(event.closesAt)-Date.parse(event.opensAt)<=threeDays,event.code);
+  }
+  assert.equal(syncSeedEventWindows(db),0);
 });

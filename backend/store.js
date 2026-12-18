@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { initialData, syncSeedPasswords } from './seed.js';
+import { initialData, syncSeedEventWindows, syncSeedPasswords } from './seed.js';
 // A single bounded festival aggregate keeps cross-record rules atomic, including
 // uniqueness, clock changes and workshop overlaps. MongoDB CAS retries prevent races.
 const sub = (fields) => new mongoose.Schema(fields,{_id:false,strict:true});
@@ -43,7 +43,7 @@ export async function openStore({ mongoUri, file, production=false, empty=false 
         throw new Error('Database busy. Please retry.');
       }
     };
-    await store.change(db => syncSeedPasswords(db));
+    await store.change(async db => { syncSeedEventWindows(db); await syncSeedPasswords(db); });
     return store;
   }
   if (production) throw new Error('MONGO_URI is required in production.');
