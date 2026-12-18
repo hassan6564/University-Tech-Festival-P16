@@ -1,0 +1,15 @@
+import 'dotenv/config';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { openStore } from './store.js';
+import { createApp } from './app.js';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const production=process.env.NODE_ENV==='production';
+const mongoUri=process.env.MONGO_URI?.trim();
+const secret=process.env.JWT_SECRET?.trim() || (!mongoUri&&!production?'local-demo-only-'+randomBytes(32).toString('hex'):'');
+if((production||mongoUri)&&secret.length<32)throw new Error('Set JWT_SECRET to at least 32 random characters.');
+const store=await openStore({mongoUri,file:path.join(root,'data','festival.json'),production,empty:process.env.SEED_EMPTY==='true'});
+const app=createApp(store,secret,{staticDir:path.join(root,'frontend','dist')});
+const port=Number(process.env.PORT)||5000;
+app.listen(port,'0.0.0.0',()=>console.log('P16 API listening on http://localhost:'+port+' ('+(mongoUri?'MongoDB':'local demo file — not production')+')'));

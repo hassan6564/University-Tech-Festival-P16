@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: university-technology-festival-p16
+    runtime: node
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ORGANIZER1_PASSWORD
+        sync: false
+      - key: ORGANIZER2_PASSWORD
+        sync: false
+      - key: JUDGE_PASSWORD
+        sync: false
+      - key: PARTICIPANT_PASSWORD
+        sync: false
