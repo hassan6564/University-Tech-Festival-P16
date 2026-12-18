@@ -8,9 +8,9 @@ Live website: https://university-tech-festival-p16.vercel.app/
 
 | Role | Username / Email | Password |
 |---|---|---|
-| Administrator | admin@festival.test | Same test password submitted privately |
-| Organizer 1 | organizer1@festival.test | Same test password submitted privately |
-| Organizer 2 | organizer2@festival.test | Same test password submitted privately |
+| Administrator | admin@festival.test | Fest2027 |
+| Organizer 1 | organizer1@festival.test | Fest2027 |
+| Organizer 2 | organizer2@festival.test | Fest2027 |
 
 ## Start here (Windows)
 
