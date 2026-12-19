@@ -10,9 +10,93 @@ export function ensureTask2(db) {
   db.invitations ??= [];
   db.notices ??= [];
   db.sequence ??= 0;
+  // Task 3 collections
+  db.venues ??= [];
+  db.invoices ??= [];
+  db.payments ??= [];
+  db.refunds ??= [];
+  db.evaluations ??= [];
+  db.drafts ??= [];
+  db.publications ??= [];
+  db.appeals ??= [];
+  db.audit ??= [];
+  db.operations ??= [];
+  for (const e of db.events || []) {
+    e.allocation ??= null;
+    e.judgeIds ??= [];
+    e.canceled ??= false;
+    e.cancellation ??= null;
+    e.attendance ??= { status: 'not-open', openedAt: null, finalizedAt: null, marks: {}, rosterEntryIds: [] };
+  }
   return db;
 }
-const nextSeq = db => ++db.sequence;
+export const roundHalfUp = x => Math.floor(x + 0.5);
+const toMinutes = t => { const d = new Date(t + ':00Z'); return d.getTime() / 60000; };
+export function sessionsOverlap(a, b) {
+  return a && b && a.day === b.day && a.start < b.end && b.start < a.end;
+}
+// A confirmed member booked into an overlapping scheduled session blocks confirmation.
+export function scheduleConflict(db, memberIds, event, excludeEntryId = null) {
+  if (!event.allocation || event.canceled) return null;
+  for (const other of db.events) {
+    if (other.id === event.id || !other.allocation || other.canceled) continue;
+    if (!sessionsOverlap(event.allocation, other.allocation)) continue;
+    const clash = db.entries.find(e => e.eventId === other.id && e.status === 'confirmed'
+      && e.id !== excludeEntryId && e.memberIds.some(id => memberIds.includes(id)));
+    if (clash) return { event: other, entry: clash };
+  }
+  return null;
+}
+export function createInvoice(db, entry, event) {
+  ensureTask2(db);
+  let invoice = db.invoices.find(i => i.entryId === entry.id);
+  if (invoice) return invoice;
+  const confirmedAt = entry.confirmedAt || db.festival.clock;
+  const beforeMidpoint = 2 * toMinutes(confirmedAt) < toMinutes(event.opensAt) + toMinutes(event.closesAt);
+  const charge = beforeMidpoint ? roundHalfUp(event.fee * 0.75) : event.fee;
+  invoice = {
+    id: randomUUID(), entryId: entry.id, eventId: event.id, eventCode: event.code,
+    fee: event.fee, discount: event.fee - charge, charge,
+    confirmedAt, discountApplied: beforeMidpoint && event.fee > 0,
+    balanceVoided: false, refundEntitlement: 0, createdAt: db.festival.clock, seq: nextSeq(db)
+  };
+  db.invoices.push(invoice);
+  return invoice;
+}
+export const verifiedAmount = (db, entryId) =>
+  db.payments.filter(p => p.entryId === entryId && p.status === 'verified').reduce((a, p) => a + p.amount, 0);
+export const refundPaid = (db, entryId) =>
+  db.refunds.filter(r => r.entryId === entryId).reduce((a, r) => a + r.amount, 0);
+export function statementFor(db, entry) {
+  ensureTask2(db);
+  const invoice = db.invoices.find(i => i.entryId === entry.id) || null;
+  const verified = verifiedAmount(db, entry.id);
+  const paid = refundPaid(db, entry.id);
+  const charge = invoice ? invoice.charge : 0;
+  const balance = !invoice || invoice.balanceVoided ? 0 : Math.max(0, charge - verified);
+  return {
+    entryId: entry.id, eventId: entry.eventId, eventCode: entry.eventCode, teamName: entry.teamName,
+    status: entry.status, captainId: entry.captainId, memberIds: entry.memberIds, roster: entry.roster,
+    fee: invoice ? invoice.fee : null, discount: invoice ? invoice.discount : null,
+    charge: invoice ? charge : null, discountApplied: invoice ? invoice.discountApplied : false,
+    confirmedAt: invoice ? invoice.confirmedAt : entry.confirmedAt,
+    verifiedAmount: verified, balance, balanceVoided: invoice ? invoice.balanceVoided : false,
+    refundEntitlement: invoice ? invoice.refundEntitlement : 0,
+    refundPaid: paid, refundDue: Math.max(0, (invoice ? invoice.refundEntitlement : 0) - paid),
+    settled: !!invoice && verified >= charge,
+    payments: db.payments.filter(p => p.entryId === entry.id),
+    refunds: db.refunds.filter(r => r.entryId === entry.id),
+    canPay: entry.status === 'confirmed' && !!invoice && balance > 0
+      && !db.payments.some(p => p.entryId === entry.id && p.status === 'pending')
+  };
+}
+export const nextSeq = db => ++db.sequence;
+export function auditSystem(db, event, action, before, after) {
+  if (!Array.isArray(db.audit)) return;
+  db.audit.push({ id: randomUUID(), eventId: event?.id || null, eventCode: event?.code || '',
+    action, actorId: null, actor: 'System', at: db.festival.clock,
+    before: before ?? null, after: after ?? null, seq: nextSeq(db) });
+}
 export const confirmedCount = (db, userId) =>
   db.entries.filter(e => e.status === 'confirmed' && e.memberIds.includes(userId)).length;
 export const occupancy = (db, eventId) =>
@@ -28,7 +112,11 @@ export function blockingMembers(db, entry) {
   return entry.roster.filter(m => confirmedCount(db, m.id) >= MAX_CONFIRMED)
     .map(m => ({ id: m.id, name: m.name, email: m.email, division: m.division, confirmed: confirmedCount(db, m.id) }));
 }
-export const isEligible = (db, entry) => entry.memberIds.every(id => confirmedCount(db, id) < MAX_CONFIRMED);
+export const isEligible = (db, entry) => {
+  const event = db.events.find(e => e.id === entry.eventId);
+  return entry.memberIds.every(id => confirmedCount(db, id) < MAX_CONFIRMED)
+    && !(event && scheduleConflict(db, entry.memberIds, event, entry.id));
+};
 export function waitingOrder(entries) {
   return entries.filter(e => e.status === 'waiting')
     .sort((a, b) => (DIVISION_RANK[a.division] - DIVISION_RANK[b.division]) || (a.seq - b.seq));
@@ -68,7 +156,7 @@ export function invitationView(db, invitation) {
   const person = id => { const u = db.users.find(x => x.id === id); return u ? { id: u.id, name: u.name, email: u.email, division: u.division } : { id, name: 'Unknown', email: '' }; };
   return { ...invitation, sender: person(invitation.senderId), recipient: person(invitation.recipientId) };
 }
-function notice(db, userId, { event, action, message, teamId = null, teamName = '', entryId = null, at = null }) {
+export function notice(db, userId, { event, action, message, teamId = null, teamName = '', entryId = null, at = null }) {
   db.notices.push({
     id: randomUUID(), userId, eventId: event?.id || null, eventCode: event?.code || '',
     action, message, teamId, teamName, entryId,
@@ -94,7 +182,7 @@ export function settle(db) {
   const promoted = [];
   for (;;) {
     const candidates = db.events
-      .filter(e => e.published && state(e, db.festival.clock) === 'Open' && vacancies(db, e) > 0)
+      .filter(e => e.published && !e.canceled && state(e, db.festival.clock) === 'Open' && vacancies(db, e) > 0)
       .sort((a, b) => cmp(b.closesAt, a.closesAt) || cmp(a.code, b.code));
     let progressed = false;
     for (const event of candidates) {
@@ -103,6 +191,8 @@ export function settle(db) {
       if (!claim) continue;
       claim.status = 'confirmed';
       claim.confirmedAt = db.festival.clock;
+      auditSystem(db, event, 'allocation-promotion', { status: 'waiting' }, { status: 'confirmed', entryId: claim.id });
+      createInvoice(db, claim, event);
       promoted.push(claim.id);
       for (const memberId of claim.memberIds) {
         notice(db, memberId, {
@@ -124,11 +214,12 @@ function rosterOf(db, memberIds) {
 }
 function submitEntry(db, event, { team = null, memberIds, captainId }) {
   const atLimit = () => memberIds.some(id => confirmedCount(db, id) >= MAX_CONFIRMED);
+  const blocked = () => atLimit() || !!scheduleConflict(db, memberIds, event);
   // Repeated declined submission while conditions are unchanged (place still
   // available, a member still at the limit, same roster/team) returns the
   // existing declined entry: no new entry, notices or sequence. If the
   // allowance was freed or the event filled, a fresh decision is made below.
-  if (vacancies(db, event) > 0 && atLimit()) {
+  if (vacancies(db, event) > 0 && blocked()) {
     const prior = db.entries.filter(e => e.eventId === event.id && e.status === 'declined'
       && (e.teamId || null) === (team?.id || null)
       && e.memberIds.length === memberIds.length
@@ -148,19 +239,20 @@ function submitEntry(db, event, { team = null, memberIds, captainId }) {
     confirmedAt: null, withdrawnAt: null, withdrawReason: '', withdrawnBy: null
   };
   if (vacancies(db, event) > 0) {
-    if (memberIds.some(id => confirmedCount(db, id) >= MAX_CONFIRMED)) {
+    if (blocked()) {
       entry.status = 'declined';
       db.entries.push(entry);
       for (const memberId of memberIds) {
         notice(db, memberId, {
           event, action: 'declined', entryId: entry.id, teamId: entry.teamId, teamName: entry.teamName,
-          message: `Entry declined for ${event.code}: a place was available but a member has reached the limit of ${MAX_CONFIRMED} confirmed entries.`
+          message: `Entry declined for ${event.code}: a place was available but a member has reached the limit of ${MAX_CONFIRMED} confirmed entries or has a schedule conflict.`
         });
       }
       return { entry, duplicate: false };
     }
     entry.status = 'confirmed';
     entry.confirmedAt = db.festival.clock;
+    createInvoice(db, entry, event);
   }
   db.entries.push(entry);
   if (team) {
@@ -182,14 +274,14 @@ function activeEntryFor(db, eventId, userId) {
 }
 export function enterWorkshop(db, user, event) {
   assert(event.format === 'Workshop', 'Competitions are entered as a team.');
-  assert(event.published && state(event, db.festival.clock) === 'Open', 'Entries are accepted only while registration is open.');
+  assert(event.published && !event.canceled && state(event, db.festival.clock) === 'Open', 'Entries are accepted only while registration is open.');
   const existing = activeEntryFor(db, event.id, user.id);
   if (existing) return { entry: existing, duplicate: true };
   return submitEntry(db, event, { memberIds: [user.id], captainId: user.id });
 }
 export function formTeam(db, user, event, name) {
   assert(event.format === 'Competition', 'Teams are formed for competitions only.');
-  assert(event.published && state(event, db.festival.clock) === 'Open', 'A team may be formed only while registration for a published competition is open.');
+  assert(event.published && !event.canceled && state(event, db.festival.clock) === 'Open', 'A team may be formed only while registration for a published competition is open.');
   const teamName = clean(name);
   assert(teamName, 'Team name is required.');
   assert(!db.teams.some(t => t.eventId === event.id && !t.dissolved && t.memberIds.includes(user.id)),
@@ -210,7 +302,7 @@ function getTeam(db, teamId) {
 }
 function teamEventOpen(db, team) {
   const event = db.events.find(e => e.id === team.eventId);
-  assert(event && event.published && state(event, db.festival.clock) === 'Open',
+  assert(event && event.published && !event.canceled && state(event, db.festival.clock) === 'Open',
     'Membership changes are permitted only during open registration.');
   return event;
 }
@@ -311,7 +403,7 @@ export function transferCaptaincy(db, user, teamId, memberId) {
 }
 export function enterTeam(db, user, event, teamId) {
   assert(event.format === 'Competition', 'Workshops are entered individually.');
-  assert(event.published && state(event, db.festival.clock) === 'Open', 'Entries are accepted only while registration is open.');
+  assert(event.published && !event.canceled && state(event, db.festival.clock) === 'Open', 'Entries are accepted only while registration is open.');
   const team = getTeam(db, teamId);
   assert(team.eventId === event.id, 'That team belongs to a different competition.');
   assert(team.captainId === user.id, 'Only the captain may enter the team.', 403);
@@ -339,8 +431,20 @@ export function withdrawEntry(db, user, entryId, reason = '') {
   assert(db.festival.clock < event.closesAt, 'Entries may be withdrawn only before registration closes.');
   const cleanReason = clean(reason);
   if (isOwner && !isEntrant && !isCaptain) assert(cleanReason, 'The event owner must give a reason for withdrawal.');
+  const wasConfirmed = entry.status === 'confirmed';
   entry.status = 'withdrawn';
   entry.withdrawnAt = db.festival.clock;
+  if (wasConfirmed) {
+    ensureTask2(db);
+    const invoice = db.invoices.find(i => i.entryId === entry.id);
+    if (invoice) {
+      const verified = verifiedAmount(db, entry.id);
+      const organizerWithdrawal = isOwner && !isEntrant && !isCaptain;
+      invoice.refundEntitlement = organizerWithdrawal ? verified : roundHalfUp(verified * 0.6);
+      invoice.balanceVoided = true;
+      for (const p of db.payments) if (p.entryId === entry.id && p.status === 'pending') p.status = 'voided';
+    }
+  }
   entry.withdrawReason = cleanReason;
   entry.withdrawnBy = user.id;
   if (entry.teamId) {
@@ -366,6 +470,7 @@ export function applyClosings(db, newClock) {
     expireInvitations(db, i => i.eventId === event.id, event.closesAt);
     for (const entry of db.entries.filter(e => e.eventId === event.id && e.status === 'waiting')) {
       entry.status = 'expired';
+      auditSystem(db, event, 'waiting-expired', { status: 'waiting' }, { status: 'expired', entryId: entry.id });
       if (entry.teamId) {
         const team = db.teams.find(t => t.id === entry.teamId);
         if (team) team.locked = false;

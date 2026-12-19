@@ -11,6 +11,10 @@ Live website: https://university-tech-festival-p16.vercel.app/
 | Administrator | admin@festival.test | Fest2027 |
 | Organizer 1 | organizer1@festival.test | Fest2027 |
 | Organizer 2 | organizer2@festival.test | Fest2027 |
+| Judge 1 | judge@festival.test | Fest2027 |
+| Judge 2 | judge2@festival.test | Fest2027 |
+| Judge 3 | judge3@festival.test | Fest2027 |
+| Participant | participant@festival.test | Fest2027 |
 
 ## Start here (Windows)
 
@@ -80,3 +84,10 @@ Never commit `.env`, actual passwords, local data or database connection strings
 
 ## Scope and verification
 The code was built and unit/API tests were run against the in-memory implementation. MongoDB Atlas/remote hosting must still be configured with your account and verified after deployment. Registration refers to participant account creation and viewing open events; the brief does not require event enrollment, payment or judging workflows. The chosen design uses a single MongoDB festival aggregate for atomic cross-event validation. It is designed for a small festival, not high-volume production.
+
+## Final Task 3
+
+- Live site: https://university-tech-festival-p16.vercel.app/
+- API base URL: https://university-tech-festival-p16.vercel.app/api
+- API operations are documented in `documentation/04-API-Reference.md`.
+- All testing credentials for every role (administrator, both organizers, three judges and participant) are in the testing accounts table above.

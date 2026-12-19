@@ -5,15 +5,24 @@ import { assert, AppError, clean, state, counts, byClose, catalog, makeEvent, va
 import { hashPassword, comparePassword } from './password.js';
 import { ensureTask2, occupancy, queueSize, vacancies, allowance, entryView, teamView, invitationView,
   enterWorkshop, enterTeam, formTeam, inviteToTeam, revokeInvitation, respondInvitation,
-  leaveTeam, transferCaptaincy, withdrawEntry, applyClosings, organizerEntries } from './entries.js';
+  leaveTeam, transferCaptaincy, withdrawEntry, applyClosings, organizerEntries, statementFor } from './entries.js';
+import { listVenues, createVenue, updateVenue, scheduleEvent, assignJudges, allocationView,
+  submitPayment, decidePayment, payRefund, openAttendance, attendanceView, markAttendance,
+  finalizeAttendance, qualification, eligibleEntries, saveDraft, submitEvaluation,
+  currentEvaluations, publishResults, fileAppeal, ruleAppeal, cancelEvent, report,
+  festivalDays } from './program.js';
 
 const publicUser = ({passwordHash,...user}) => user;
 const eventView = (event, db, user=null) => { ensureTask2(db);
   const mine=user?.role==='participant'
     ? db.entries.filter(e=>e.eventId===event.id&&e.memberIds.includes(user.id)).sort((a,b)=>b.seq-a.seq)[0] : null;
   const active=mine&&['confirmed','waiting'].includes(mine.status)?mine:null;
-  return { ...event,state:state(event,db.festival.clock),organizer:db.users.find(u=>u.id===event.ownerId)?.name || 'Organizer',
+  const {attendance:_att,judgeIds:_judges,...safeEvent}=event;
+  const privileged=user&&(user.role==='admin'||user.id===event.ownerId||(event.judgeIds||[]).includes(user.id));
+  return { ...safeEvent,...(privileged?{judgeIds:event.judgeIds||[]}:{}),state:event.canceled?'Canceled':state(event,db.festival.clock),organizer:db.users.find(u=>u.id===event.ownerId)?.name || 'Organizer',
     occupancy:occupancy(db,event.id),vacancies:vacancies(db,event),queueSize:queueSize(db,event.id),
+    scheduled:!!event.allocation&&!event.canceled,allocation:allocationView(db,event),
+    attendanceStatus:event.attendance?.status||'not-open',
     ownStatus:mine?mine.status:null,ownEntryId:active?.id||null,ownLatestEntryId:mine?.id||null }; };
 const festivalView = db => ({...db.festival,middleDate:addDays(db.festival.firstDate,1),lastDate:addDays(db.festival.firstDate,2),dates:[db.festival.firstDate,addDays(db.festival.firstDate,1),addDays(db.festival.firstDate,2)],publishedCount:db.events.filter(e=>e.published).length});
 function emailValue(value) {
@@ -75,10 +84,10 @@ export function createApp(store, secret, { staticDir }={}) {
   app.get('/api/health',(_req,res)=>res.json({status:'ok'}));
   app.get('/api/home',auth([],true),async(req,res)=>{
     const db=await store.read();
-    res.json({festival:festivalView(db),deadlines:db.events.filter(e=>e.published&&e.closesAt>db.festival.clock).sort(byClose).slice(0,3).map(e=>eventView(e,db,req.user))});
+    res.json({festival:festivalView(db),deadlines:db.events.filter(e=>e.published&&!e.canceled&&e.closesAt>db.festival.clock).sort(byClose).slice(0,3).map(e=>eventView(e,db,req.user))});
   });
   app.get('/api/events',auth([],true),async(req,res)=>{
-    const db=await store.read(),result=catalog(db.events,db.festival.clock,req.query);
+    const db=ensureTask2(await store.read()),result=catalog(db.events.filter(e=>!e.canceled),db.festival.clock,req.query);
     res.json({...result,events:result.events.map(e=>eventView(e,db,req.user)),festival:festivalView(db)});
   });
   app.get('/api/events/:code',auth([],true),async(req,res)=>{
@@ -130,23 +139,27 @@ export function createApp(store, secret, { staticDir }={}) {
   });
   app.get('/api/organizer/dashboard',auth(['organizer']),async(req,res)=>{
     const db=await store.read(),events=db.events.filter(e=>e.ownerId===req.user.id);
-    res.json({festival:festivalView(db),counts:counts(events,db.festival.clock),events:events.map(e=>eventView(e,db))});
+    res.json({festival:festivalView(db),counts:counts(events,db.festival.clock),events:events.map(e=>eventView(e,db,req.user))});
   });
   app.get('/api/organizer/events',auth(['organizer']),async(req,res)=>{
     const db=await store.read(),q=clean(req.query.search).toLowerCase();
-    res.json({festival:festivalView(db),events:db.events.filter(e=>e.ownerId===req.user.id && (e.title.toLowerCase().includes(q)||e.code.toLowerCase().includes(q))).map(e=>eventView(e,db))});
+    res.json({festival:festivalView(db),events:db.events.filter(e=>e.ownerId===req.user.id && (e.title.toLowerCase().includes(q)||e.code.toLowerCase().includes(q))).map(e=>eventView(e,db,req.user))});
   });
   app.post('/api/organizer/events',auth(['organizer']),async(req,res)=>{
     const result=await store.change(db=>{
       const user=actor(db,req,['organizer']), event=makeEvent(req.body,user.id,randomUUID());
       assert(db.festival.clockInitialized!==false,'Administrator must configure the initial festival clock first.');validateEvent(event,db.festival);assert(!db.events.some(e=>e.code===event.code),'Event code already exists.',409);
-      db.events.push(event);return eventView(event,db);
+      db.events.push(event);return eventView(event,db,user);
     });res.status(201).json(result);
   });
   app.patch('/api/organizer/events/:id',auth(['organizer']),async(req,res)=>{
     const result=await store.change(db=>{
       const user=actor(db,req,['organizer']),old=getOwned(db,req.params.id,user.id);
-      const next=editEvent(old,req.body,db.festival,db.events);db.events[db.events.findIndex(e=>e.id===old.id)]=next;return eventView(next,db);
+      const next=editEvent(old,req.body,db.festival,db.events);
+      if(next.allocation&&!next.canceled){const venue=db.venues.find(v=>v.id===next.allocation.venueId);
+        const needed=next.format==='Competition'?next.capacity*5:next.capacity;
+        assert(venue&&venue.seats>=needed,'Allocated venue does not have enough seats for the edited capacity/format.',409);}
+      db.events[db.events.findIndex(e=>e.id===old.id)]=next;return eventView(next,db,user);
     });res.json(result);
   });
   for(const action of ['publish','unpublish']){
@@ -157,13 +170,13 @@ export function createApp(store, secret, { staticDir }={}) {
         assert(db.festival.clock<old.opensAt,'Publication and unpublication are only allowed before opening.');
         const next={...old,published:action==='publish'};validateEvent(next,db.festival);validateOverlap(db.events,next);
         db.events[db.events.findIndex(e=>e.id===old.id)]=next;
-        if(next.published)db.festival.datesLocked=true;return eventView(next,db);
+        if(next.published)db.festival.datesLocked=true;return eventView(next,db,user);
       });res.json(result);
     });
   }
-  app.get('/api/admin/dashboard',auth(['admin']),async(_req,res)=>{
+  app.get('/api/admin/dashboard',auth(['admin']),async(req,res)=>{
     const db=await store.read();
-    res.json({festival:festivalView(db),counts:counts(db.events,db.festival.clock),roleCounts:Object.fromEntries(ROLES.map(role=>[role,db.users.filter(u=>u.role===role).length])),events:db.events.map(e=>eventView(e,db))});
+    res.json({festival:festivalView(db),counts:counts(db.events,db.festival.clock),roleCounts:Object.fromEntries(ROLES.map(role=>[role,db.users.filter(u=>u.role===role).length])),events:db.events.map(e=>eventView(e,db,req.user))});
   });
   app.patch('/api/admin/festival',auth(['admin']),async(req,res)=>{
     const result=await store.change(db=>{
@@ -288,13 +301,173 @@ export function createApp(store, secret, { staticDir }={}) {
       return {entry:entryView(db,withdrawn.entry),repeated:withdrawn.repeated};
     });res.json(result);
   });
+
+  // ---- Task 3: program, payments, attendance, judges, results, appeals ----
+  const change = (roles, fn) => async (req,res) => {
+    const result = await store.change(db => { ensureTask2(db); const user = actor(db,req,roles); return fn(db,user,req); });
+    res.json(result);
+  };
+  app.get('/api/program',auth([],true),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const published=db.events.filter(e=>e.published);
+    let sessions=published.filter(e=>e.allocation&&!e.canceled);
+    if(req.query.day)sessions=sessions.filter(e=>e.allocation.day===req.query.day);
+    if(req.query.venue){const v=db.venues.find(x=>x.code===clean(req.query.venue).toUpperCase()||x.id===req.query.venue);sessions=v?sessions.filter(e=>e.allocation.venueId===v.id):[];}
+    sessions.sort((a,b)=>(a.allocation.day+a.allocation.start).localeCompare(b.allocation.day+b.allocation.start)||a.code.localeCompare(b.code));
+    res.json({festival:festivalView(db),venues:listVenues(db),days:festivalDays(db),
+      sessions:sessions.map(e=>eventView(e,db,req.user)),
+      unscheduled:published.filter(e=>!e.allocation&&!e.canceled).map(e=>eventView(e,db,req.user)),
+      canceled:published.filter(e=>e.canceled).map(e=>eventView(e,db,req.user))});
+  });
+  app.get('/api/results',async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({competitions:db.events.filter(e=>e.format==='Competition'&&e.published&&db.publications.some(p=>p.eventId===e.id))
+      .map(e=>({code:e.code,title:e.title,publications:db.publications.filter(p=>p.eventId===e.id).sort((a,b)=>a.version-b.version).map(p=>({version:p.version,publishedAt:p.publishedAt}))}))});
+  });
+  app.get('/api/results/:code',auth([],true),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const event=db.events.find(e=>e.code===req.params.code&&e.format==='Competition');
+    const pubs=event?db.publications.filter(p=>p.eventId===event.id).sort((a,b)=>a.version-b.version):[];
+    assert(pubs.length,'Results are not published for this competition.',404);
+    const wanted=Number.parseInt(req.query.version,10);
+    const pub=wanted?pubs.find(p=>p.version===wanted):pubs[pubs.length-1];
+    assert(pub,'Publication version not found.',404);
+    const excluded=db.entries.filter(e=>e.eventId===event.id&&e.status==='confirmed'&&!qualification(db,event,e).qualified
+      &&req.user&&(req.user.role==='admin'||req.user.id===event.ownerId||e.memberIds.includes(req.user.id)))
+      .map(e=>({entryId:e.id,teamName:e.teamName,reason:qualification(db,event,e).reason}));
+    res.json({event:{code:event.code,title:event.title},version:pub.version,publishedAt:pub.publishedAt,
+      appealDeadline:pubs[0].appealDeadline,ranking:pub.ranking.map(r=>{
+        const mine=req.user&&(req.user.role==='admin'||req.user.id===event.ownerId||r.memberIds.includes(req.user.id));
+        return mine?r:{...r,memberIds:undefined,captainId:undefined};}),excluded,
+      versions:pubs.map(p=>p.version)});
+  });
+  app.get('/api/participant/schedule',auth(['participant']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const mine=db.entries.filter(e=>e.memberIds.includes(req.user.id));
+    const confirmed=mine.filter(e=>e.status==='confirmed');
+    const sessions=confirmed.filter(e=>{const ev=db.events.find(x=>x.id===e.eventId);return ev?.allocation&&!ev.canceled;})
+      .map(e=>{const ev=db.events.find(x=>x.id===e.eventId);return {entry:entryView(db,e),event:eventView(ev,db,req.user),allocation:allocationView(db,ev)};})
+      .sort((a,b)=>(a.allocation.day+a.allocation.start).localeCompare(b.allocation.day+b.allocation.start));
+    res.json({sessions,
+      waiting:mine.filter(e=>e.status==='waiting').map(e=>entryView(db,e)),
+      unscheduled:confirmed.filter(e=>{const ev=db.events.find(x=>x.id===e.eventId);return !ev?.allocation||ev.canceled;})
+        .map(e=>{const ev=db.events.find(x=>x.id===e.eventId);return {entry:entryView(db,e),event:ev?eventView(ev,db,req.user):null};})});
+  });
+  app.get('/api/participant/statements',auth(['participant']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({statements:db.entries.filter(e=>e.memberIds.includes(req.user.id)&&e.confirmedAt)
+      .sort((a,b)=>a.seq-b.seq).map(e=>statementFor(db,e))});
+  });
+  app.post('/api/participant/entries/:id/payments',auth(['participant']),change(['participant'],(db,user,req)=>submitPayment(db,user,req.params.id,req.body)));
+  app.post('/api/participant/appeals',auth(['participant']),change(['participant'],(db,user,req)=>fileAppeal(db,user,req.body)));
+  app.get('/api/participant/appeals',auth(['participant']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({appeals:db.appeals.filter(a=>a.captainId===req.user.id)});
+  });
+  app.get('/api/organizer/venues',auth(['organizer']),async(req,res)=>{
+    const db=ensureTask2(await store.read());res.json({venues:listVenues(db),days:festivalDays(db)});
+  });
+  app.get('/api/organizer/events/:id/allocation',auth(['organizer']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const event=db.events.find(e=>e.id===req.params.id);
+    assert(event,'Event not found.',404);
+    assert(event.ownerId===req.user.id,'Only the owner may manage this event.',403);
+    res.json({event:eventView(event,db,req.user),allocation:allocationView(db,event),venues:listVenues(db),days:festivalDays(db),
+      judges:db.users.filter(u=>u.role==='judge').map(publicUser),attendance:attendanceView(db,event)});
+  });
+  app.post('/api/organizer/events/:id/schedule',auth(['organizer']),change(['organizer'],(db,user,req)=>{
+    const r=scheduleEvent(db,user,req.params.id,req.body);
+    return {event:eventView(r.event,db,user),allocation:r.allocation,repeated:!!r.repeated};
+  }));
+  app.post('/api/organizer/events/:id/judges',auth(['organizer']),change(['organizer'],(db,user,req)=>{
+    return {event:eventView(assignJudges(db,user,req.params.id,req.body?.judgeIds),db,user)};
+  }));
+  app.post('/api/organizer/events/:id/attendance/open',auth(['organizer']),change(['organizer'],(db,user,req)=>{
+    const r=openAttendance(db,user,req.params.id);return {attendance:attendanceView(db,r.event),repeated:r.repeated};
+  }));
+  app.get('/api/organizer/events/:id/attendance',auth(['organizer']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const event=db.events.find(e=>e.id===req.params.id);
+    assert(event,'Event not found.',404);
+    assert(event.ownerId===req.user.id,'Only the owner may manage this event.',403);
+    res.json({event:eventView(event,db,req.user),attendance:attendanceView(db,event)});
+  });
+  app.post('/api/organizer/events/:id/attendance/mark',auth(['organizer']),change(['organizer'],(db,user,req)=>markAttendance(db,user,req.params.id,req.body)));
+  app.post('/api/organizer/events/:id/attendance/finalize',auth(['organizer']),change(['organizer'],(db,user,req)=>finalizeAttendance(db,user,req.params.id)));
+  app.get('/api/organizer/events/:id/results',auth(['organizer']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const event=db.events.find(e=>e.id===req.params.id);
+    assert(event,'Event not found.',404);
+    assert(event.ownerId===req.user.id,'Only the owner may manage this event.',403);
+    const eligible=eligibleEntries(db,event).map(e=>({entryId:e.id,teamName:e.teamName,qualified:true,reason:'',
+      evaluationsSubmitted:currentEvaluations(db,event.id,e.id).length}));
+    const excluded=db.entries.filter(e=>e.eventId===event.id&&e.status==='confirmed'&&!qualification(db,event,e).qualified)
+      .map(e=>({entryId:e.id,teamName:e.teamName,qualified:false,reason:qualification(db,event,e).reason,evaluationsSubmitted:0}));
+    const publications=db.publications.filter(p=>p.eventId===event.id).sort((a,b)=>a.version-b.version);
+    res.json({event:eventView(event,db,req.user),eligible:[...eligible,...excluded],publications,
+      canPublish:!publications.length&&eligible.length>=1&&eligible.every(e=>e.evaluationsSubmitted===3)});
+  });
+  app.post('/api/organizer/events/:id/publish-results',auth(['organizer']),change(['organizer'],(db,user,req)=>publishResults(db,user,req.params.id)));
+  app.get('/api/admin/venues',auth(['admin']),async(req,res)=>{
+    const db=ensureTask2(await store.read());res.json({venues:listVenues(db)});
+  });
+  app.post('/api/admin/venues',auth(['admin']),change(['admin'],(db,user,req)=>({venue:createVenue(db,user,req.body)})));
+  app.patch('/api/admin/venues/:id',auth(['admin']),change(['admin'],(db,user,req)=>({venue:updateVenue(db,user,req.params.id,req.body)})));
+  app.get('/api/admin/payments',auth(['admin']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({payments:db.payments.filter(p=>!req.query.status||p.status===req.query.status)
+      .sort((a,b)=>a.seq-b.seq).map(p=>({...p,submittedByName:db.users.find(u=>u.id===p.submittedBy)?.name||''}))});
+  });
+  app.post('/api/admin/payments/:id/verify',auth(['admin']),change(['admin'],(db,user,req)=>decidePayment(db,user,req.params.id,'verify')));
+  app.post('/api/admin/payments/:id/reject',auth(['admin']),change(['admin'],(db,user,req)=>decidePayment(db,user,req.params.id,'reject',req.body?.reason)));
+  app.post('/api/admin/entries/:id/refunds',auth(['admin']),change(['admin'],(db,user,req)=>payRefund(db,user,req.params.id,req.body)));
+  app.get('/api/admin/statement',auth(['admin']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    let entry=null;
+    if(req.query.entryId)entry=db.entries.find(e=>e.id===req.query.entryId);
+    else if(req.query.reference){const p=db.payments.find(x=>x.referenceKey===clean(req.query.reference).toLowerCase());entry=p?db.entries.find(e=>e.id===p.entryId):null;}
+    assert(entry,'Statement not found.',404);
+    res.json({statement:statementFor(db,entry)});
+  });
+  app.get('/api/admin/reports',auth(['admin']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json(report(db,{organizerId:req.query.organizerId||'',eventId:req.query.eventId||''}));
+  });
+  app.post('/api/admin/events/:id/cancel',auth(['admin']),change(['admin'],(db,user,req)=>{
+    const r=cancelEvent(db,user,req.params.id,req.body?.reason);
+    return {event:eventView(r.event,db,user),repeated:r.repeated};
+  }));
+  app.get('/api/admin/appeals',auth(['admin']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({appeals:db.appeals.map(a=>({...a,currentVersion:Math.max(0,...db.publications.filter(p=>p.eventId===a.eventId).map(p=>p.version))}))});
+  });
+  app.post('/api/admin/appeals/:id/rule',auth(['admin']),change(['admin'],(db,user,req)=>ruleAppeal(db,user,req.params.id,req.body)));
+  app.get('/api/admin/audit',auth(['admin']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({audit:db.audit.filter(a=>(!req.query.eventCode||a.eventCode===req.query.eventCode)&&(!req.query.action||a.action===req.query.action)).sort((a,b)=>a.seq-b.seq)});
+  });
+  app.get('/api/judge/competitions',auth(['judge']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const competitions=db.events.filter(e=>e.format==='Competition'&&(e.judgeIds||[]).includes(req.user.id)&&!e.canceled)
+      .map(event=>({event:eventView(event,db,req.user),allocation:allocationView(db,event),
+        teams:(event.attendance.status==='final'?eligibleEntries(db,event):[]).map(entry=>{
+          const q=qualification(db,event,entry);
+          const mine=db.evaluations.filter(x=>x.eventId===event.id&&x.entryId===entry.id&&x.judgeId===req.user.id).sort((a,b)=>a.seq-b.seq);
+          return {entryId:entry.id,teamName:entry.teamName,qualified:q.qualified,reason:q.reason,
+            draft:db.drafts.find(d=>d.eventId===event.id&&d.entryId===entry.id&&d.judgeId===req.user.id)||null,
+            submitted:mine[mine.length-1]||null,versions:mine};
+        })}));
+    res.json({competitions});
+  });
+  app.post('/api/judge/competitions/:code/draft',auth(['judge']),change(['judge'],(db,user,req)=>saveDraft(db,user,req.params.code,req.body)));
+  app.post('/api/judge/competitions/:code/submit',auth(['judge']),change(['judge'],(db,user,req)=>submitEvaluation(db,user,req.params.code,req.body)));
   app.use('/api',(_req,_res,next)=>next(new AppError('API route not found.',404)));
   if(staticDir){
     app.use(express.static(staticDir));
     app.get(/.*/,(_req,res)=>res.sendFile('index.html',{root:staticDir}));
   }
   app.use((err,_req,res,_next)=>{
-    if(err.status>=400&&err.status<500)return res.status(err.status).json({message:err.message});
+    if(err.status>=400&&err.status<500)return res.status(err.status).json({message:err.message,conflicts:err.conflicts,currentAllocation:err.currentAllocation});
     console.error(err);res.status(500).json({message:'Server error. Please try again.'});
   });
   return app;
