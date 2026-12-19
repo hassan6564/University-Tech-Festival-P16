@@ -291,3 +291,135 @@ test('Organizer inspects only own events; owner withdrawal needs reason and prom
   const judge = await login(api, 'judge@festival.test');
   assert.equal((await enter(api, judge, 'W2')).status, 403);
 });
+
+test('Own status per event on catalogue/home/detail incl latest inactive; anonymous and invalid token', async () => {
+  const api = makeApi(smallFestival);
+  const a = await register(api, 'Status Sue', 'B');
+  const entered = (await enter(api, a.token, 'W1')).body.entry;
+  let catalogue = (await api.get('/api/events?search=Workshop%201').set('Authorization', a.token)).body.events;
+  assert.equal(catalogue.find(e => e.code === 'W1').ownStatus, 'confirmed');
+  let home = (await api.get('/api/home').set('Authorization', a.token)).body;
+  assert.equal(home.deadlines.find(e => e.code === 'W1').ownStatus, 'confirmed');
+  // Anonymous and invalid-token public views still work with no own status.
+  catalogue = (await api.get('/api/events?search=Workshop%201')).body.events;
+  assert.equal(catalogue.find(e => e.code === 'W1').ownStatus, null);
+  const invalid = await api.get('/api/events?search=Workshop%201').set('Authorization', 'Bearer not-a-token');
+  assert.equal(invalid.status, 200);
+  assert.equal(invalid.body.events.find(e => e.code === 'W1').ownStatus, null);
+  // Latest status wins after withdrawal (not "Not entered").
+  await api.post('/api/participant/entries/' + entered.id + '/withdraw').set('Authorization', a.token).send({});
+  catalogue = (await api.get('/api/events?search=Workshop%201').set('Authorization', a.token)).body.events;
+  assert.equal(catalogue.find(e => e.code === 'W1').ownStatus, 'withdrawn');
+  const detail = (await api.get('/api/events/W1').set('Authorization', a.token)).body;
+  assert.equal(detail.ownStatus, 'withdrawn');
+  assert.equal(detail.ownEntryId, null);
+  assert.equal(detail.ownLatestEntryId, entered.id);
+});
+
+test('Repeated declined submission deduplicated until conditions change', async () => {
+  const api = makeApi(db => { smallFestival(db); db.events.forEach(e => { e.capacity = 5; }); });
+  const a = await register(api, 'Declined Dan', 'A');
+  for (const code of ['W1', 'W2', 'W3']) await enter(api, a.token, code);
+  const first = await enter(api, a.token, 'W4');
+  assert.equal(first.body.entry.status, 'declined');
+  assert.equal(first.body.duplicate, false);
+  const entriesBefore = (await api.get('/api/participant/entries').set('Authorization', a.token)).body.entries.length;
+  const noticesBefore = (await notices(api, a.token)).notices.length;
+  for (let i = 0; i < 2; i++) {
+    const repeat = await enter(api, a.token, 'W4');
+    assert.equal(repeat.body.duplicate, true);
+    assert.equal(repeat.body.entry.id, first.body.entry.id);
+  }
+  assert.equal((await api.get('/api/participant/entries').set('Authorization', a.token)).body.entries.length, entriesBefore);
+  assert.equal((await notices(api, a.token)).notices.length, noticesBefore);
+  // Catalogue shows latest status declined.
+  const catalogue = (await api.get('/api/events?search=Workshop%204').set('Authorization', a.token)).body.events;
+  assert.equal(catalogue.find(e => e.code === 'W4').ownStatus, 'declined');
+  // Conditions change (allowance freed): fresh decision, new entry ID.
+  const mine = (await api.get('/api/participant/entries').set('Authorization', a.token)).body.entries;
+  await api.post('/api/participant/entries/' + mine.find(e => e.eventCode === 'W1').id + '/withdraw').set('Authorization', a.token).send({});
+  const fresh = await enter(api, a.token, 'W4');
+  assert.equal(fresh.body.duplicate, false);
+  assert.equal(fresh.body.entry.status, 'confirmed');
+  assert.notEqual(fresh.body.entry.id, first.body.entry.id);
+});
+
+test('Organizer ordered claims: waiting priority first with explicit order and sections', async () => {
+  const api = makeApi(smallFestival);
+  const holder = await register(api, 'Order Holder', 'A');
+  const divA = await register(api, 'Order A', 'A');
+  const divB = await register(api, 'Order B', 'B');
+  const gone = await register(api, 'Order Gone', 'C');
+  await enter(api, holder.token, 'W1');
+  const eA = (await enter(api, divA.token, 'W1')).body.entry;
+  const eB = (await enter(api, divB.token, 'W1')).body.entry;
+  const eGone = (await enter(api, gone.token, 'W1')).body.entry;
+  await api.post('/api/participant/entries/' + eGone.id + '/withdraw').set('Authorization', gone.token).send({});
+  const org = await login(api, 'organizer1@festival.test');
+  const view = (await api.get('/api/organizer/events/w1/entries').set('Authorization', org)).body;
+  assert.deepEqual(view.entries.map(e => e.claimOrder), view.entries.map((_, i) => i + 1));
+  assert.deepEqual(view.entries.slice(0, 2).map(e => e.id), [eB.id, eA.id]);
+  assert.ok(view.entries.slice(0, 2).every(e => e.claimSection === 'Waiting (priority order)'));
+  assert.equal(view.entries[2].status, 'confirmed');
+  assert.equal(view.entries[2].claimSection, 'Confirmed');
+  assert.equal(view.entries[3].id, eGone.id);
+  assert.equal(view.entries[3].claimSection, 'History');
+});
+
+test('Simultaneous requests: parallel race for last place and parallel duplicates are atomic', async () => {
+  const api = makeApi(smallFestival);
+  const racers = [];
+  for (let i = 0; i < 6; i++) racers.push(await register(api, 'Racer ' + i, ['A', 'B', 'C'][i % 3]));
+  const results = await Promise.all(racers.map(r => enter(api, r.token, 'W1')));
+  assert.ok(results.every(r => r.status === 200));
+  assert.equal(results.filter(r => r.body.entry.status === 'confirmed').length, 1);
+  assert.equal(results.filter(r => r.body.entry.status === 'waiting').length, 5);
+  assert.equal(new Set(results.map(r => r.body.entry.id)).size, 6);
+  const org = await login(api, 'organizer1@festival.test');
+  const view = (await api.get('/api/organizer/events/w1/entries').set('Authorization', org)).body;
+  assert.equal(view.occupancy, 1);
+  assert.equal(view.queueSize, 5);
+  // Parallel duplicate submissions by one participant: one active entry, one notice.
+  const solo = await register(api, 'Solo Dup', 'B');
+  const dups = await Promise.all(Array.from({ length: 5 }, () => enter(api, solo.token, 'W2')));
+  assert.equal(new Set(dups.map(r => r.body.entry.id)).size, 1);
+  const mine = (await api.get('/api/participant/entries').set('Authorization', solo.token)).body.entries;
+  assert.equal(mine.filter(e => e.eventCode === 'W2').length, 1);
+  assert.equal((await notices(api, solo.token)).notices.filter(n => n.eventCode === 'W2').length, 1);
+});
+
+test('Sole captain cannot leave; transfer required; invitation outcome time retained', async () => {
+  const api = makeApi(smallFestival);
+  const cap = await register(api, 'Sole Cap', 'B');
+  const member = await register(api, 'Sole Member', 'A');
+  const team = (await api.post('/api/participant/teams').set('Authorization', cap.token).send({ eventCode: 'C1', name: 'Solo' })).body.team;
+  const blocked = await api.post('/api/participant/teams/' + team.id + '/leave').set('Authorization', cap.token).send({});
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.body.message, /transfer leadership/i);
+  // Team still exists and captain is still a member.
+  let teams = (await api.get('/api/participant/teams').set('Authorization', cap.token)).body.teams;
+  assert.equal(teams.length, 1);
+  assert.equal(teams[0].captainId, cap.user.id);
+  const inv = (await api.post('/api/participant/teams/' + team.id + '/invite').set('Authorization', cap.token).send({ email: member.email })).body.invitation;
+  await api.post('/api/participant/invitations/' + inv.id + '/accept').set('Authorization', member.token).send({});
+  const received = (await api.get('/api/participant/invitations').set('Authorization', member.token)).body.received;
+  assert.equal(received.find(i => i.id === inv.id).outcomeAt, '2027-01-12T10:00');
+  // Captain with a member still cannot leave before transfer; after transfer, ex-captain may leave.
+  assert.equal((await api.post('/api/participant/teams/' + team.id + '/leave').set('Authorization', cap.token).send({})).status, 400);
+  await api.post('/api/participant/teams/' + team.id + '/transfer').set('Authorization', cap.token).send({ memberId: member.user.id });
+  assert.equal((await api.post('/api/participant/teams/' + team.id + '/leave').set('Authorization', cap.token).send({})).status, 200);
+  // New sole captain also cannot leave.
+  assert.equal((await api.post('/api/participant/teams/' + team.id + '/leave').set('Authorization', member.token).send({})).status, 400);
+  teams = (await api.get('/api/participant/teams').set('Authorization', member.token)).body.teams;
+  assert.equal(teams.length, 1);
+  assert.equal(teams[0].captainId, member.user.id);
+});
+
+test('Frontend renders full entry ID, outcome time, claim order and live unread refresh', async () => {
+  const { readFileSync } = await import('node:fs');
+  const ui = readFileSync(new URL('../frontend/src/main.jsx', import.meta.url), 'utf8');
+  assert.ok(!ui.includes('e.id.slice(0,8)'), 'entry ID not truncated');
+  assert.ok(ui.includes('Outcome time (PKT)') && ui.includes('i.outcomeAt'), 'invitation outcome time shown');
+  assert.ok(ui.includes('e.claimOrder') && ui.includes('e.claimSection'), 'organizer claim order shown');
+  assert.ok(ui.includes('location.pathname') && ui.includes('notices-changed'), 'unread refetches on route/action');
+});

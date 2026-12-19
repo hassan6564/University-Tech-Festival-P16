@@ -123,6 +123,19 @@ function rosterOf(db, memberIds) {
   });
 }
 function submitEntry(db, event, { team = null, memberIds, captainId }) {
+  const atLimit = () => memberIds.some(id => confirmedCount(db, id) >= MAX_CONFIRMED);
+  // Repeated declined submission while conditions are unchanged (place still
+  // available, a member still at the limit, same roster/team) returns the
+  // existing declined entry: no new entry, notices or sequence. If the
+  // allowance was freed or the event filled, a fresh decision is made below.
+  if (vacancies(db, event) > 0 && atLimit()) {
+    const prior = db.entries.filter(e => e.eventId === event.id && e.status === 'declined'
+      && (e.teamId || null) === (team?.id || null)
+      && e.memberIds.length === memberIds.length
+      && e.memberIds.every(id => memberIds.includes(id)))
+      .sort((a, b) => b.seq - a.seq)[0];
+    if (prior) return { entry: prior, duplicate: true };
+  }
   // Eligible waiting claims precede any new applicant.
   settle(db);
   const captain = db.users.find(u => u.id === captainId);
@@ -144,7 +157,7 @@ function submitEntry(db, event, { team = null, memberIds, captainId }) {
           message: `Entry declined for ${event.code}: a place was available but a member has reached the limit of ${MAX_CONFIRMED} confirmed entries.`
         });
       }
-      return entry;
+      return { entry, duplicate: false };
     }
     entry.status = 'confirmed';
     entry.confirmedAt = db.festival.clock;
@@ -162,7 +175,7 @@ function submitEntry(db, event, { team = null, memberIds, captainId }) {
         : `Placed on the waiting list for ${event.code}${entry.teamName ? ' (team ' + entry.teamName + ')' : ''}.`
     });
   }
-  return entry;
+  return { entry, duplicate: false };
 }
 function activeEntryFor(db, eventId, userId) {
   return db.entries.find(e => e.eventId === eventId && ['confirmed', 'waiting'].includes(e.status) && e.memberIds.includes(userId));
@@ -172,7 +185,7 @@ export function enterWorkshop(db, user, event) {
   assert(event.published && state(event, db.festival.clock) === 'Open', 'Entries are accepted only while registration is open.');
   const existing = activeEntryFor(db, event.id, user.id);
   if (existing) return { entry: existing, duplicate: true };
-  return { entry: submitEntry(db, event, { memberIds: [user.id], captainId: user.id }), duplicate: false };
+  return submitEntry(db, event, { memberIds: [user.id], captainId: user.id });
 }
 export function formTeam(db, user, event, name) {
   assert(event.format === 'Competition', 'Teams are formed for competitions only.');
@@ -278,14 +291,12 @@ export function leaveTeam(db, user, teamId) {
   assert(team.memberIds.includes(user.id), 'You are not a member of this team.', 403);
   teamEventOpen(db, team);
   assert(!team.locked, 'The roster is locked by an active entry.');
-  if (team.captainId === user.id && team.memberIds.length > 1) {
-    assert(false, 'Transfer leadership to another accepted member before leaving.');
+  if (team.captainId === user.id) {
+    assert(false, team.memberIds.length > 1
+      ? 'Transfer leadership to another accepted member before leaving.'
+      : 'A captain must transfer leadership to another accepted member before leaving; invite and accept a member first, then transfer leadership.');
   }
   team.memberIds = team.memberIds.filter(id => id !== user.id);
-  if (team.memberIds.length === 0) {
-    team.dissolved = true;
-    expireInvitations(db, i => i.teamId === team.id);
-  }
   return team;
 }
 export function transferCaptaincy(db, user, teamId, memberId) {
@@ -313,7 +324,7 @@ export function enterTeam(db, user, event, teamId) {
     assert(!activeEntryFor(db, event.id, memberId),
       'A member already appears in an active entry for this event.', 409);
   }
-  return { entry: submitEntry(db, event, { team, memberIds: team.memberIds, captainId: team.captainId }), duplicate: false };
+  return submitEntry(db, event, { team, memberIds: team.memberIds, captainId: team.captainId });
 }
 export function withdrawEntry(db, user, entryId, reason = '') {
   const entry = db.entries.find(e => e.id === entryId);
@@ -371,15 +382,23 @@ export function applyClosings(db, newClock) {
 }
 export function organizerEntries(db, event) {
   const entries = db.entries.filter(e => e.eventId === event.id);
-  const confirmed = entries.filter(e => e.status === 'confirmed').sort((a, b) => a.seq - b.seq);
-  const waiting = waitingOrder(entries);
-  const rest = entries.filter(e => !['confirmed', 'waiting'].includes(e.status)).sort((a, b) => a.seq - b.seq);
+  // One explicit claim order: waiting claims first in priority order
+  // (division B > C > A, then submission sequence), then confirmed entries
+  // in submission order, then inactive history in submission order.
+  const sections = [
+    ['Waiting (priority order)', waitingOrder(entries)],
+    ['Confirmed', entries.filter(e => e.status === 'confirmed').sort((a, b) => a.seq - b.seq)],
+    ['History', entries.filter(e => !['confirmed', 'waiting'].includes(e.status)).sort((a, b) => a.seq - b.seq)]
+  ];
+  let order = 0;
+  const ordered = sections.flatMap(([claimSection, list]) =>
+    list.map(e => ({ ...entryView(db, e), claimOrder: ++order, claimSection })));
   return {
     event: { id: event.id, code: event.code, title: event.title, format: event.format, capacity: event.capacity },
     capacity: event.capacity,
     occupancy: occupancy(db, event.id),
     vacancies: vacancies(db, event),
     queueSize: queueSize(db, event.id),
-    entries: [...confirmed, ...waiting, ...rest].map(e => entryView(db, e))
+    entries: ordered
   };
 }

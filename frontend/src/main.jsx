@@ -18,8 +18,9 @@ function AuthProvider({children}){
   return <AuthContext.Provider value={{user,setUser,loading,accept,signOut}}>{children}</AuthContext.Provider>;
 }
 function Header(){
-  const {user,signOut}=useAuth(),nav=useNavigate(),[menu,setMenu]=useState(false),[unread,setUnread]=useState(0);
-  useEffect(()=>{if(user?.role==='participant')api('/participant/notices').then(d=>setUnread(d.unread)).catch(()=>{});},[user]);
+  const {user,signOut}=useAuth(),nav=useNavigate(),location=useLocation(),[menu,setMenu]=useState(false),[unread,setUnread]=useState(0),[noticeTick,setNoticeTick]=useState(0);
+  useEffect(()=>{const bump=()=>setNoticeTick(x=>x+1);window.addEventListener('notices-changed',bump);return()=>window.removeEventListener('notices-changed',bump);},[]);
+  useEffect(()=>{if(user?.role==='participant')api('/participant/notices').then(d=>setUnread(d.unread)).catch(()=>{});else setUnread(0);},[user,location.pathname,noticeTick]);
   const links=[['/','Home'],['/events','Events'],...(routesByRole[user?.role]||[])];
   return <header className="header"><div className="nav-wrap">
     <Link className="brand" to="/" onClick={()=>setMenu(false)}><div className="brand-icon"><Terminal size={23}/></div><span>TECH<span className="brand-accent">FEST</span><small>UNIVERSITY · P16</small></span></Link>
@@ -90,18 +91,18 @@ function EntryPanel({event,onChange}){
   const {user}=useAuth(),[error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[teamName,setTeamName]=useState(''),[inviteEmail,setInviteEmail]=useState('');
   if(!user)return <section className="panel"><h2>Entries</h2><p>Vacancies: {event.vacancies} · Queue size: {event.queueSize}</p><p><Link to="/signin">Sign In</Link> as a participant to request a place.</p></section>;
   if(user.role!=='participant')return <section className="panel"><h2>Entries</h2><p>Vacancies: {event.vacancies} · Queue size: {event.queueSize} · Occupancy: {event.occupancy}/{event.capacity}</p></section>;
-  async function act(fn,msg){setBusy(true);setError('');setMessage('');try{await fn();setMessage(msg);onChange();}catch(err){setError(err.message);}finally{setBusy(false);}}
+  async function act(fn,msg){setBusy(true);setError('');setMessage('');try{await fn();window.dispatchEvent(new Event('notices-changed'));setMessage(msg);onChange();}catch(err){setError(err.message);}finally{setBusy(false);}}
   const team=event.myTeam,isCaptain=team&&team.captainId===user.id;
   return <section className="panel"><h2>Entries</h2><Alert message={error}/><Alert message={message} type="success"/>
     <dl className="data-list">{[['Vacancies',event.vacancies],['Queue size',event.queueSize],['Occupancy',event.occupancy+' / '+event.capacity],['Your status',event.ownStatus||'Not entered'],['Confirmed entries',event.allowance?event.allowance.confirmed+' / '+event.allowance.limit+' (remaining '+event.allowance.remaining+')':'—']].map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-    {event.format==='Workshop'&&event.state==='Open'&&!event.ownStatus&&<button className="button primary" disabled={busy} onClick={()=>act(()=>api('/participant/events/'+event.code+'/enter',{method:'POST',body:{}}),'Request submitted.')}>{event.vacancies>0?'Request a place':'Join waiting list'}</button>}
-    {event.ownStatus&&event.state==='Open'&&(event.format==='Workshop'||isCaptain)&&<button className="button outline" disabled={busy} onClick={()=>act(()=>api('/participant/entries/'+event.ownEntryId+'/withdraw',{method:'POST',body:{}}),'Entry withdrawn.')}>Withdraw entry</button>}
+    {event.format==='Workshop'&&event.state==='Open'&&!['confirmed','waiting'].includes(event.ownStatus)&&<button className="button primary" disabled={busy} onClick={()=>act(()=>api('/participant/events/'+event.code+'/enter',{method:'POST',body:{}}),'Request submitted.')}>{event.vacancies>0?'Request a place':'Join waiting list'}</button>}
+    {['confirmed','waiting'].includes(event.ownStatus)&&event.state==='Open'&&(event.format==='Workshop'||isCaptain)&&<button className="button outline" disabled={busy} onClick={()=>act(()=>api('/participant/entries/'+event.ownEntryId+'/withdraw',{method:'POST',body:{}}),'Entry withdrawn.')}>Withdraw entry</button>}
     {event.format==='Competition'&&event.state==='Open'&&!team&&<form className="form-stack" onSubmit={e=>{e.preventDefault();act(()=>api('/participant/teams',{method:'POST',body:{eventCode:event.code,name:teamName}}),'Team formed. You are the captain.');}}><Field label="Team name" value={teamName} onChange={e=>setTeamName(e.target.value)} required/><button className="button primary" disabled={busy}>Form team</button></form>}
     {team&&<div><h3>Team {team.name} ({team.eventCode})</h3><p>Captain: {team.captain.name} · Registration: {team.registrationStatus} · Entry: {team.entryStatus||'Not entered'}{team.locked?' · Roster locked':''}</p>
       <p>Roster: {team.roster.map(m=>m.name+' ('+m.division+')').join(', ')}</p>
       {team.outstandingInvitations.length>0&&<p>Outstanding invitations: {team.outstandingInvitations.map(i=>i.recipient.email).join(', ')}</p>}
       {isCaptain&&!team.locked&&event.state==='Open'&&<form className="form-stack" onSubmit={e=>{e.preventDefault();act(()=>api('/participant/teams/'+team.id+'/invite',{method:'POST',body:{email:inviteEmail}}),'Invitation sent.');setInviteEmail('');}}><Field label="Invite participant by email" type="email" value={inviteEmail} onChange={e=>setInviteEmail(e.target.value)} required/><button className="button outline" disabled={busy}>Invite</button></form>}
-      {isCaptain&&!event.ownStatus&&event.state==='Open'&&<button className="button primary" disabled={busy} onClick={()=>act(()=>api('/participant/events/'+event.code+'/enter',{method:'POST',body:{teamId:team.id}}),'Team entry submitted.')}>Enter team ({team.roster.length}/5 members, need 3–5)</button>}
+      {isCaptain&&!['confirmed','waiting'].includes(event.ownStatus)&&event.state==='Open'&&<button className="button primary" disabled={busy} onClick={()=>act(()=>api('/participant/events/'+event.code+'/enter',{method:'POST',body:{teamId:team.id}}),'Team entry submitted.')}>Enter team ({team.roster.length}/5 members, need 3–5)</button>}
       <p><Link to="/my-teams">Manage my teams</Link> · <Link to="/invitations">Invitations</Link></p></div>}
   </section>;
 }
@@ -195,13 +196,13 @@ function CreateUser({onClose,onSaved}){
 
 function useAction(refresh){
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
-  const act=async(fn,msg)=>{setBusy(true);setError('');setMessage('');try{await fn();setMessage(msg);refresh();}catch(err){setError(err.message);}finally{setBusy(false);}};
+  const act=async(fn,msg)=>{setBusy(true);setError('');setMessage('');try{await fn();window.dispatchEvent(new Event('notices-changed'));setMessage(msg);refresh();}catch(err){setError(err.message);}finally{setBusy(false);}};
   return {error,message,busy,act};
 }
 function EntryRows({entries,showWithdraw=false,onWithdraw,busy}){
   if(!entries.length)return <Empty text="No entries yet."/>;
   return <div className="table-wrap"><table><thead><tr><th>Entry ID</th><th>Event</th><th>Team / roster</th><th>Captain</th><th>Submitted (PKT)</th><th>Confirmed (PKT)</th><th>Status</th>{showWithdraw&&<th>Action</th>}</tr></thead>
-  <tbody>{entries.map(e=><tr key={e.id}><td><small>{e.id.slice(0,8)}</small></td><td><Link to={'/events/'+e.eventCode} className="table-code">{e.eventCode}</Link><strong className="table-title">{e.eventTitle}</strong></td>
+  <tbody>{entries.map(e=><tr key={e.id}><td><small style={{wordBreak:'break-all'}}>{e.id}</small></td><td><Link to={'/events/'+e.eventCode} className="table-code">{e.eventCode}</Link><strong className="table-title">{e.eventTitle}</strong></td>
     <td>{e.teamName?e.teamName+': ':''}{e.roster.map(m=>m.name).join(', ')}</td><td>{e.roster.find(m=>m.id===e.captainId)?.name||'—'}</td>
     <td>{dateLabel(e.submittedAt)}</td><td>{e.confirmedAt?dateLabel(e.confirmedAt):'—'}</td>
     <td><span className="badge">{e.status}</span>{e.queuePosition?' · queue #'+e.queuePosition:''}{e.withdrawReason?' · '+e.withdrawReason:''}</td>
@@ -238,8 +239,8 @@ function MyTeams(){
 function Invitations(){
   const [refresh,setRefresh]=useState(0),{data,error,loading}=useData('/participant/invitations',refresh),a=useAction(()=>setRefresh(x=>x+1));
   if(loading)return <Loading/>;
-  const rows=(list,received)=>list.length?<div className="table-wrap"><table><thead><tr><th>Competition</th><th>Team</th><th>{received?'From':'To'}</th><th>Time (PKT)</th><th>Outcome</th>{received&&<th>Action</th>}</tr></thead>
-    <tbody>{list.map(i=><tr key={i.id}><td>{i.eventCode}</td><td>{i.teamName}</td><td>{received?i.sender.name+' · '+i.sender.email:i.recipient.name+' · '+i.recipient.email}</td><td>{dateLabel(i.createdAt)}</td><td><span className="badge">{i.status}</span></td>
+  const rows=(list,received)=>list.length?<div className="table-wrap"><table><thead><tr><th>Competition</th><th>Team</th><th>{received?'From':'To'}</th><th>Invited (PKT)</th><th>Outcome</th><th>Outcome time (PKT)</th>{received&&<th>Action</th>}</tr></thead>
+    <tbody>{list.map(i=><tr key={i.id}><td>{i.eventCode}</td><td>{i.teamName}</td><td>{received?i.sender.name+' · '+i.sender.email:i.recipient.name+' · '+i.recipient.email}</td><td>{dateLabel(i.createdAt)}</td><td><span className="badge">{i.status}</span></td><td>{i.outcomeAt?dateLabel(i.outcomeAt):'—'}</td>
     {received&&<td>{i.status==='outstanding'&&<div className="table-actions"><button className="button primary small" disabled={a.busy} onClick={()=>a.act(()=>api('/participant/invitations/'+i.id+'/accept',{method:'POST',body:{}}),'Invitation accepted.')}>Accept</button><button className="button outline small" disabled={a.busy} onClick={()=>a.act(()=>api('/participant/invitations/'+i.id+'/decline',{method:'POST',body:{}}),'Invitation declined.')}>Decline</button></div>}</td>}</tr>)}</tbody></table></div>:<Empty text="No invitations."/>;
   return <div className="container"><PageHeading title="Invitations" subtitle="Invitations received and sent, with outcomes."/>
     <Alert message={error||a.error}/><Alert message={a.message} type="success"/>
@@ -262,9 +263,9 @@ function OrganizerEntries(){
     <PageHeading title="Event Entries" subtitle={data?data.event.code+' · '+data.event.title:''}/>
     <Alert message={error||a.error}/><Alert message={a.message} type="success"/>
     {data&&<><section className="panel"><dl className="data-list">{[['Capacity',data.capacity],['Occupancy',data.occupancy],['Vacancies',data.vacancies],['Queue size',data.queueSize]].map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></section>
-    <section className="panel"><h2>Ordered claims</h2>{data.entries.length?<div className="table-wrap"><table><thead><tr><th>Entry ID</th><th>Team / roster</th><th>Division</th><th>Submitted (PKT)</th><th>Status</th><th>Blocking members</th><th>Withdraw (reason required)</th></tr></thead>
-      <tbody>{data.entries.map(e=><tr key={e.id}><td><small>{e.id.slice(0,8)}</small></td><td>{e.teamName?e.teamName+': ':''}{e.roster.map(m=>m.name+' ('+m.email+')').join(', ')}</td><td>{e.division}</td><td>{dateLabel(e.submittedAt)}</td>
-      <td><span className="badge">{e.status}</span>{e.queuePosition?' · queue #'+e.queuePosition:''}</td>
+    <section className="panel"><h2>Ordered claims</h2><p>Waiting claims in priority order (Division B, then C, then A; earlier submission first), then confirmed entries, then history.</p>{data.entries.length?<div className="table-wrap"><table><thead><tr><th>Claim order</th><th>Entry ID</th><th>Team / roster</th><th>Division</th><th>Submitted (PKT)</th><th>Status</th><th>Blocking members</th><th>Withdraw (reason required)</th></tr></thead>
+      <tbody>{data.entries.map(e=><tr key={e.id}><td>{e.claimOrder}</td><td><small style={{wordBreak:'break-all'}}>{e.id}</small></td><td>{e.teamName?e.teamName+': ':''}{e.roster.map(m=>m.name+' ('+m.email+')').join(', ')}</td><td>{e.division}</td><td>{dateLabel(e.submittedAt)}</td>
+      <td><span className="badge">{e.status}</span>{e.claimSection?' · '+e.claimSection:''}{e.queuePosition?' · queue #'+e.queuePosition:''}</td>
       <td>{e.blockingMembers.length?e.blockingMembers.map(m=>m.name+' ('+m.email+')').join(', '):'—'}</td>
       <td>{['confirmed','waiting'].includes(e.status)&&<div className="table-actions"><input aria-label="Withdrawal reason" placeholder="Reason" value={reasons[e.id]||''} onChange={ev=>setReasons(x=>({...x,[e.id]:ev.target.value}))}/><button className="button outline small" disabled={a.busy} onClick={()=>a.act(()=>api('/organizer/entries/'+e.id+'/withdraw',{method:'POST',body:{reason:reasons[e.id]||''}}),'Entry withdrawn.')}>Withdraw</button></div>}</td></tr>)}</tbody></table></div>:<Empty text="No entries yet."/>}</section></>}</div>;
 }

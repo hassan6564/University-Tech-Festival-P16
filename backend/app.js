@@ -8,11 +8,13 @@ import { ensureTask2, occupancy, queueSize, vacancies, allowance, entryView, tea
   leaveTeam, transferCaptaincy, withdrawEntry, applyClosings, organizerEntries } from './entries.js';
 
 const publicUser = ({passwordHash,...user}) => user;
-const eventView = (event, db, user=null) => { ensureTask2(db); const mine=user?.role==='participant'
-  ? db.entries.find(e=>e.eventId===event.id&&['confirmed','waiting'].includes(e.status)&&e.memberIds.includes(user.id)) : null;
+const eventView = (event, db, user=null) => { ensureTask2(db);
+  const mine=user?.role==='participant'
+    ? db.entries.filter(e=>e.eventId===event.id&&e.memberIds.includes(user.id)).sort((a,b)=>b.seq-a.seq)[0] : null;
+  const active=mine&&['confirmed','waiting'].includes(mine.status)?mine:null;
   return { ...event,state:state(event,db.festival.clock),organizer:db.users.find(u=>u.id===event.ownerId)?.name || 'Organizer',
     occupancy:occupancy(db,event.id),vacancies:vacancies(db,event),queueSize:queueSize(db,event.id),
-    ownStatus:mine?mine.status:null,ownEntryId:mine?.id||null }; };
+    ownStatus:mine?mine.status:null,ownEntryId:active?.id||null,ownLatestEntryId:mine?.id||null }; };
 const festivalView = db => ({...db.festival,middleDate:addDays(db.festival.firstDate,1),lastDate:addDays(db.festival.firstDate,2),dates:[db.festival.firstDate,addDays(db.festival.firstDate,1),addDays(db.festival.firstDate,2)],publishedCount:db.events.filter(e=>e.published).length});
 function emailValue(value) {
   const email=clean(value).toLowerCase();
@@ -71,13 +73,13 @@ export function createApp(store, secret, { staticDir }={}) {
     return {user:publicUser(user),token:jwt.sign({},secret,{subject:user.id,jwtid:id,algorithm:'HS256',expiresIn:'12h'})};
   }
   app.get('/api/health',(_req,res)=>res.json({status:'ok'}));
-  app.get('/api/home',async(_req,res)=>{
+  app.get('/api/home',auth([],true),async(req,res)=>{
     const db=await store.read();
-    res.json({festival:festivalView(db),deadlines:db.events.filter(e=>e.published&&e.closesAt>db.festival.clock).sort(byClose).slice(0,3).map(e=>eventView(e,db))});
+    res.json({festival:festivalView(db),deadlines:db.events.filter(e=>e.published&&e.closesAt>db.festival.clock).sort(byClose).slice(0,3).map(e=>eventView(e,db,req.user))});
   });
-  app.get('/api/events',async(req,res)=>{
+  app.get('/api/events',auth([],true),async(req,res)=>{
     const db=await store.read(),result=catalog(db.events,db.festival.clock,req.query);
-    res.json({...result,events:result.events.map(e=>eventView(e,db)),festival:festivalView(db)});
+    res.json({...result,events:result.events.map(e=>eventView(e,db,req.user)),festival:festivalView(db)});
   });
   app.get('/api/events/:code',auth([],true),async(req,res)=>{
     const db=await store.read(),event=db.events.find(e=>e.code===req.params.code);
