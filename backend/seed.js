@@ -61,7 +61,7 @@ export async function initialData({ demo = false, empty = false, now = process.e
   const festival = {title:'University Technology Festival',firstDate:'2027-01-20',clock:'2027-01-12T10:00',datesLocked:!empty,clockInitialized:!empty};
   const raw = [
     ['AI101','AI for Everyone','Workshop','Build your first intelligent application through practical, beginner-friendly exercises.',18,500,'2027-01-13T09:00','2027-01-15T16:00','u2'],
-    ['WEB202','Web Design Sprint','Competition','Prototype a responsive and accessible web experience in a fast-paced team challenge.',26,1000,'2027-01-14T09:00','2027-01-16T18:00','u3'],
+    ['WEB202','Web Design Sprint','Competition','Prototype a responsive and accessible web experience in a fast-paced team challenge.',26,1000,'2027-01-11T09:00','2027-01-14T09:00','u3'],
     ['ROBO303','Robotics Challenge','Competition','Design a small robotic solution for an exciting engineering problem.',20,1800,'2027-01-10T09:00','2027-01-11T17:00','u2'],
     ['SEC404','Cybersecurity Essentials','Workshop','Learn the fundamentals of defending systems and identifying common security threats.',24,750,'2027-01-11T15:00','2027-01-14T15:00','u2'],
     ['DATA505','Data Science Lab','Workshop','Explore real datasets, visual storytelling and introductory predictive analytics.',20,0,'2027-01-12T09:00','2027-01-15T09:00','u3'],
@@ -73,5 +73,25 @@ export async function initialData({ demo = false, empty = false, now = process.e
     ({ id:'e'+(i+1),code,title,format,description,capacity,fee,opensAt,closesAt,ownerId,published:true }));
   if (!empty) events.push({id:'e9',code:'CLOUD909',title:'Cloud Computing Lab',format:'Workshop',description:'Explore cloud services and learn deployment fundamentals.',capacity:20,fee:650,opensAt:'2027-01-17T09:00',closesAt:'2027-01-19T17:00',ownerId:'u2',published:false});
   events.forEach(e=>{validateEvent(e,festival);validateOverlap(events,e);});
-  return {festival,users,events,sessions:[]};
+  return {festival,users,events,sessions:[],teams:[],entries:[],invitations:[],notices:[],sequence:0};
+}
+
+// Task 2 migration for already-seeded production data: initialize the new
+// collections without wiping users/events, and leave a competition open at
+// the stored clock (WEB202 was Upcoming in Task 1) by moving only its exact
+// original window, and only while it has no teams/entries yet.
+export function syncTask2(db) {
+  let changed = 0;
+  for (const key of ['teams','entries','invitations','notices']) {
+    if (!Array.isArray(db[key])) { db[key] = []; changed++; }
+  }
+  if (typeof db.sequence !== 'number') { db.sequence = 0; changed++; }
+  const web = db.events.find(e => e.code === 'WEB202');
+  if (web && web.opensAt === '2027-01-14T09:00' && web.closesAt === '2027-01-16T18:00'
+      && !db.teams.some(t => t.eventId === web.id) && !db.entries.some(e => e.eventId === web.id)) {
+    web.opensAt = '2027-01-11T09:00';
+    web.closesAt = '2027-01-14T09:00';
+    changed++;
+  }
+  return changed;
 }

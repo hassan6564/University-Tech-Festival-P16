@@ -17,6 +17,8 @@ Organizer 1 password: [enter actual production test password privately]
 
 Organizer 2 email: organizer2@festival.test
 Organizer 2 password: [enter actual production test password privately]
+Participant email: participant@festival.test
+Participant password: [enter actual production test password privately]
 
 ## Verify before submitting
 - [ ] Actual MongoDB connection verified in hosted logs.
@@ -24,7 +26,8 @@ Organizer 2 password: [enter actual production test password privately]
 - [ ] Main branch deployed version matches commit ID above.
 - [ ] Two organizers and at least seven published events, both formats and all three states.
 - [ ] Stored clock at least seven days before first festival date.
-- [ ] All 11 required views work, and judge account identity appears on Home.
+- [ ] All Task 1 views plus Task 2 My Entries, My Teams, Invitations and Notices work; judge identity appears on Home.
+- [ ] A workshop and a competition are left open for Task 2 testing.
 - [ ] Actual credentials tested privately (not committed).
 - [ ] Instructor has access to private GitHub repo if required.
 - [ ] Deadline observed.

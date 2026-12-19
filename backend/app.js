@@ -3,9 +3,16 @@ import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
 import { assert, AppError, clean, state, counts, byClose, catalog, makeEvent, validateEvent, validateOverlap, editEvent, validDate, validTime, addDays, ROLES } from './rules.js';
 import { hashPassword, comparePassword } from './password.js';
+import { ensureTask2, occupancy, queueSize, vacancies, allowance, entryView, teamView, invitationView,
+  enterWorkshop, enterTeam, formTeam, inviteToTeam, revokeInvitation, respondInvitation,
+  leaveTeam, transferCaptaincy, withdrawEntry, applyClosings, organizerEntries } from './entries.js';
 
 const publicUser = ({passwordHash,...user}) => user;
-const eventView = (event, db) => ({ ...event,state:state(event,db.festival.clock),organizer:db.users.find(u=>u.id===event.ownerId)?.name || 'Organizer' });
+const eventView = (event, db, user=null) => { ensureTask2(db); const mine=user?.role==='participant'
+  ? db.entries.find(e=>e.eventId===event.id&&['confirmed','waiting'].includes(e.status)&&e.memberIds.includes(user.id)) : null;
+  return { ...event,state:state(event,db.festival.clock),organizer:db.users.find(u=>u.id===event.ownerId)?.name || 'Organizer',
+    occupancy:occupancy(db,event.id),vacancies:vacancies(db,event),queueSize:queueSize(db,event.id),
+    ownStatus:mine?mine.status:null,ownEntryId:mine?.id||null }; };
 const festivalView = db => ({...db.festival,middleDate:addDays(db.festival.firstDate,1),lastDate:addDays(db.festival.firstDate,2),dates:[db.festival.firstDate,addDays(db.festival.firstDate,1),addDays(db.festival.firstDate,2)],publishedCount:db.events.filter(e=>e.published).length});
 function emailValue(value) {
   const email=clean(value).toLowerCase();
@@ -75,7 +82,14 @@ export function createApp(store, secret, { staticDir }={}) {
   app.get('/api/events/:code',auth([],true),async(req,res)=>{
     const db=await store.read(),event=db.events.find(e=>e.code===req.params.code);
     assert(event&&(event.published||req.user?.role==='admin'||req.user?.id===event.ownerId),'Event not found.',404);
-    res.json(eventView(event,db));
+    ensureTask2(db);
+    const view=eventView(event,db,req.user);
+    if(req.user?.role==='participant'){
+      view.allowance=allowance(db,req.user.id);
+      const team=db.teams.find(t=>t.eventId===event.id&&!t.dissolved&&t.memberIds.includes(req.user.id));
+      view.myTeam=team?teamView(db,team):null;
+    }
+    res.json(view);
   });
   app.post('/api/auth/register',async(req,res)=>{
     const user=userFields(req.body,'participant');
@@ -96,7 +110,11 @@ export function createApp(store, secret, { staticDir }={}) {
     await store.change(db=>{db.sessions=db.sessions.filter(s=>s.id!==req.sessionId);});res.json({message:'Signed out.'});
   });
   app.get('/api/participant/dashboard',auth(['participant']),async(req,res)=>{
-    const db=await store.read();res.json({user:publicUser(req.user),festival:festivalView(db),events:db.events.filter(e=>state(e,db.festival.clock)==='Open').sort(byClose).map(e=>eventView(e,db))});
+    const db=ensureTask2(await store.read());res.json({user:publicUser(req.user),festival:festivalView(db),
+      allowance:allowance(db,req.user.id),
+      confirmations:db.entries.filter(e=>e.status==='confirmed'&&e.memberIds.includes(req.user.id)).map(e=>entryView(db,e)),
+      unreadNotices:db.notices.filter(n=>n.userId===req.user.id&&!n.read).length,
+      events:db.events.filter(e=>state(e,db.festival.clock)==='Open').sort(byClose).map(e=>eventView(e,db,req.user))});
   });
   app.patch('/api/participant/profile',auth(['participant']),async(req,res)=>{
     const updated=await store.change(db=>{
@@ -166,7 +184,7 @@ export function createApp(store, secret, { staticDir }={}) {
     const result=await store.change(db=>{
       actor(db,req,['admin']);assert(db.festival.clockInitialized!==false,'Configure the initial festival clock before advancing it.');assert(validTime(req.body.clock),'Enter a valid Pakistan date and time.');
       assert(req.body.clock>db.festival.clock,'Clock must advance to a strictly later minute.');
-      db.festival.clock=req.body.clock;db.festival.clockInitialized=true;return festivalView(db);
+      ensureTask2(db);applyClosings(db,req.body.clock);db.festival.clock=req.body.clock;db.festival.clockInitialized=true;return festivalView(db);
     });res.json(result);
   });
   app.get('/api/admin/users',auth(['admin']),async(req,res)=>{
@@ -180,6 +198,93 @@ export function createApp(store, secret, { staticDir }={}) {
     const result=await store.change(db=>{
       actor(db,req,['admin']);requireUnique(db,user.email);const created={...rest,passwordHash};db.users.push(created);return publicUser(created);
     });res.status(201).json(result);
+  });
+
+  // ---- Task 2: entries, teams, invitations, notices ----
+  const participantChange = fn => async (req,res) => {
+    const result = await store.change(db => { ensureTask2(db); const user = actor(db,req,['participant']); return fn(db,user,req); });
+    res.json(result);
+  };
+  app.get('/api/participant/entries',auth(['participant']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({allowance:allowance(db,req.user.id),
+      entries:db.entries.filter(e=>e.memberIds.includes(req.user.id)).sort((a,b)=>a.seq-b.seq).map(e=>entryView(db,e))});
+  });
+  app.post('/api/participant/events/:code/enter',auth(['participant']),participantChange((db,user,req)=>{
+    const event=db.events.find(e=>e.code===req.params.code);
+    assert(event&&event.published,'Event not found.',404);
+    const result = event.format==='Workshop' ? enterWorkshop(db,user,event) : enterTeam(db,user,event,req.body?.teamId);
+    return {entry:entryView(db,result.entry),duplicate:result.duplicate,allowance:allowance(db,user.id)};
+  }));
+  app.post('/api/participant/entries/:id/withdraw',auth(['participant']),participantChange((db,user,req)=>{
+    const result=withdrawEntry(db,user,req.params.id,req.body?.reason);
+    return {entry:entryView(db,result.entry),repeated:result.repeated,allowance:allowance(db,user.id)};
+  }));
+  app.get('/api/participant/teams',auth(['participant']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    res.json({teams:db.teams.filter(t=>!t.dissolved&&t.memberIds.includes(req.user.id)).map(t=>teamView(db,t))});
+  });
+  app.post('/api/participant/teams',auth(['participant']),participantChange((db,user,req)=>{
+    const event=db.events.find(e=>e.code===clean(req.body?.eventCode));
+    assert(event&&event.published,'Event not found.',404);
+    return {team:teamView(db,formTeam(db,user,event,req.body?.name))};
+  }));
+  app.post('/api/participant/teams/:id/invite',auth(['participant']),participantChange((db,user,req)=>{
+    return {invitation:invitationView(db,inviteToTeam(db,user,req.params.id,req.body?.email))};
+  }));
+  app.post('/api/participant/teams/:id/invitations/:invitationId/revoke',auth(['participant']),participantChange((db,user,req)=>{
+    const result=revokeInvitation(db,user,req.params.id,req.params.invitationId);
+    return {invitation:invitationView(db,result.invitation),repeated:result.repeated};
+  }));
+  app.post('/api/participant/teams/:id/leave',auth(['participant']),participantChange((db,user,req)=>{
+    const team=leaveTeam(db,user,req.params.id);
+    return {team:team.dissolved?null:teamView(db,team),dissolved:!!team.dissolved};
+  }));
+  app.post('/api/participant/teams/:id/transfer',auth(['participant']),participantChange((db,user,req)=>{
+    return {team:teamView(db,transferCaptaincy(db,user,req.params.id,req.body?.memberId))};
+  }));
+  app.get('/api/participant/invitations',auth(['participant']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const bySeq=(a,b)=>a.seq-b.seq;
+    res.json({
+      received:db.invitations.filter(i=>i.recipientId===req.user.id).sort(bySeq).map(i=>invitationView(db,i)),
+      sent:db.invitations.filter(i=>i.senderId===req.user.id).sort(bySeq).map(i=>invitationView(db,i))
+    });
+  });
+  for(const action of ['accept','decline']){
+    app.post('/api/participant/invitations/:id/'+action,auth(['participant']),participantChange((db,user,req)=>{
+      const result=respondInvitation(db,user,req.params.id,action==='accept');
+      const team=db.teams.find(t=>t.id===result.invitation.teamId);
+      return {invitation:invitationView(db,result.invitation),repeated:result.repeated,team:team&&!team.dissolved?teamView(db,team):null};
+    }));
+  }
+  app.get('/api/participant/notices',auth(['participant']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const notices=db.notices.filter(n=>n.userId===req.user.id).sort((a,b)=>b.seq-a.seq);
+    res.json({notices,unread:notices.filter(n=>!n.read).length});
+  });
+  app.post('/api/participant/notices/read-all',auth(['participant']),participantChange((db,user)=>{
+    let marked=0;for(const n of db.notices)if(n.userId===user.id&&!n.read){n.read=true;marked++;}
+    return {marked,unread:0};
+  }));
+  app.post('/api/participant/notices/:id/read',auth(['participant']),participantChange((db,user,req)=>{
+    const found=db.notices.find(n=>n.id===req.params.id&&n.userId===user.id);
+    assert(found,'Notice not found.',404);found.read=true;
+    return {notice:found,unread:db.notices.filter(n=>n.userId===user.id&&!n.read).length};
+  }));
+  app.get('/api/organizer/events/:id/entries',auth(['organizer']),async(req,res)=>{
+    const db=ensureTask2(await store.read());
+    const event=db.events.find(e=>e.id===req.params.id);
+    assert(event,'Event not found.',404);
+    assert(event.ownerId===req.user.id,'Organizers may inspect only their own events.',403);
+    res.json(organizerEntries(db,event));
+  });
+  app.post('/api/organizer/entries/:id/withdraw',auth(['organizer']),async(req,res)=>{
+    const result=await store.change(db=>{
+      ensureTask2(db);const user=actor(db,req,['organizer']);
+      const withdrawn=withdrawEntry(db,user,req.params.id,req.body?.reason);
+      return {entry:entryView(db,withdrawn.entry),repeated:withdrawn.repeated};
+    });res.json(result);
   });
   app.use('/api',(_req,_res,next)=>next(new AppError('API route not found.',404)));
   if(staticDir){

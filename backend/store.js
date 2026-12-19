@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { initialData, syncSeedEventWindows, syncSeedPasswords } from './seed.js';
+import { initialData, syncSeedEventWindows, syncSeedPasswords, syncTask2 } from './seed.js';
+import { ensureTask2 } from './entries.js';
 // A single bounded festival aggregate keeps cross-record rules atomic, including
 // uniqueness, clock changes and workshop overlaps. MongoDB CAS retries prevent races.
 const sub = (fields) => new mongoose.Schema(fields,{_id:false,strict:true});
@@ -10,11 +11,16 @@ const Festival = sub({title:String,firstDate:String,clock:String,datesLocked:Boo
 const User = sub({id:String,name:String,email:String,role:String,passwordHash:String,university:String,division:String});
 const Event = sub({id:String,ownerId:String,code:String,title:String,description:String,format:String,capacity:Number,fee:Number,opensAt:String,closesAt:String,published:Boolean});
 const Session = sub({id:String,userId:String,expiresAt:Number});
+const Person = sub({id:String,name:String,email:String,division:String});
+const Team = sub({id:String,eventId:String,eventCode:String,name:String,captainId:String,memberIds:[String],locked:Boolean,dissolved:Boolean,createdAt:String,seq:Number});
+const Entry = sub({id:String,eventId:String,eventCode:String,format:String,teamId:String,teamName:String,captainId:String,memberIds:[String],roster:[Person],division:String,status:String,submittedAt:String,seq:Number,confirmedAt:String,withdrawnAt:String,withdrawReason:String,withdrawnBy:String});
+const Invitation = sub({id:String,eventId:String,eventCode:String,teamId:String,teamName:String,senderId:String,recipientId:String,status:String,createdAt:String,seq:Number,outcomeAt:String});
+const Notice = sub({id:String,userId:String,eventId:String,eventCode:String,action:String,message:String,teamId:String,teamName:String,entryId:String,createdAt:String,seq:Number,read:Boolean});
 const FestivalDatabase = mongoose.models.FestivalDatabase || mongoose.model('FestivalDatabase',new mongoose.Schema({
-  _id:String, revision:{type:Number,default:0}, festival:Festival,users:[User],events:[Event],sessions:[Session]
+  _id:String, revision:{type:Number,default:0}, festival:Festival,users:[User],events:[Event],sessions:[Session],teams:{type:[Team],default:[]},entries:{type:[Entry],default:[]},invitations:{type:[Invitation],default:[]},notices:{type:[Notice],default:[]},sequence:{type:Number,default:0}
 },{versionKey:false}));
 export function memoryStore(initial) {
-  let data = structuredClone(initial);
+  let data = ensureTask2(structuredClone(initial));
   let queue = Promise.resolve();
   return {
     async read(){return structuredClone(data);},
@@ -43,13 +49,13 @@ export async function openStore({ mongoUri, file, production=false, empty=false 
         throw new Error('Database busy. Please retry.');
       }
     };
-    await store.change(async db => { syncSeedEventWindows(db); await syncSeedPasswords(db); });
+    await store.change(async db => { ensureTask2(db); syncSeedEventWindows(db); syncTask2(db); await syncSeedPasswords(db); });
     return store;
   }
   if (production) throw new Error('MONGO_URI is required in production.');
   await fs.mkdir(path.dirname(file),{recursive:true});
   let data;
-  try { data=JSON.parse(await fs.readFile(file,'utf8')); }
+  try { data=ensureTask2(JSON.parse(await fs.readFile(file,'utf8'))); syncTask2(data); }
   catch(err){
     if(err.code!=='ENOENT')throw err;
     const demoPassword=randomBytes(18).toString('base64url');

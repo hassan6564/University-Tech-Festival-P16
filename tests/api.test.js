@@ -55,9 +55,9 @@ test('Clock forward only; dates locked; equal boundary and cross-state consisten
   assert.equal((await api.post('/api/admin/clock').set('Authorization',admin).send({clock:'2027-01-12T10:00'})).status,400);
   assert.equal((await api.patch('/api/admin/festival').set('Authorization',admin).send({firstDate:'2027-02-20'})).status,400);
   assert.equal((await api.post('/api/admin/clock').set('Authorization',admin).send({clock:'2027-01-15T16:00'})).status,200);
-  assert.equal((await api.get('/api/events/AI101')).body.state,'Closed');assert.equal((await api.get('/api/events/WEB202')).body.state,'Open');
+  assert.equal((await api.get('/api/events/AI101')).body.state,'Closed');assert.equal((await api.get('/api/events/WEB202')).body.state,'Closed');assert.equal((await api.get('/api/events/UX808')).body.state,'Open');
   const dashboard=await api.get('/api/admin/dashboard').set('Authorization',admin);
-  assert.equal(dashboard.body.counts.Closed,5);assert.equal(dashboard.body.counts.Open,2);assert.equal(dashboard.body.counts.Upcoming,1);
+  assert.equal(dashboard.body.counts.Closed,6);assert.equal(dashboard.body.counts.Open,1);assert.equal(dashboard.body.counts.Upcoming,1);
   assert.equal((await api.patch('/api/organizer/events/e1').set('Authorization',organizer).send({fee:1})).status,400);
   assert.equal((await api.patch('/api/organizer/events/e1').set('Authorization',organizer).send({title:'Updated'})).status,200);
   assert.equal((await api.post('/api/organizer/events/e1/unpublish').set('Authorization',organizer)).status,400);

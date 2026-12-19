@@ -96,3 +96,23 @@ These cannot be completed inside the ZIP and must be done with the student's own
 - [ ] Push the deployed version to `main` in a private GitHub repository.
 - [ ] Privately submit live URL, repository URL, exact commit ID and dedicated administrator/both-organizer test access before the cutoff.
 - [ ] Confirm no `.env`, passwords, database credentials or local `data/` files are in GitHub.
+
+## Task 2 (entries, teams, waiting list, notices)
+
+- [x] Workshops individual, competitions team entries; each entry occupies one place.
+- [x] Participant sees vacancies, queue size and own status per event; confirmations and remaining allowance (max 3 confirmed, team confirmation counts for every member, waiting consumes none).
+- [x] Teams form only while a published competition is open; named team, captain counts toward max 5; one team per participant per competition; teams identified by competition code with captain, roster, outstanding invitations and registration status.
+- [x] Only captain invites by email/revokes; no duplicate outstanding invitation; invitation reserves no place; only recipient accepts/declines; invite/revoke/accept/refusal notices.
+- [x] Joining/forming a team expires other pending invitations for that competition; invitation records distinguish received/sent and retain competition, team, sender, recipient, time and outcome.
+- [x] Members leave while unlocked; captain transfers leadership first; membership changes only during open registration.
+- [x] Only captain enters 3–5 accepted members together; entries only while open; place available + member at limit = declined; full event waiting allowed at limit.
+- [x] Waiting priority division B > C > A, then submission sequence (same minute ordered); blocked claim retains position; eligible waiting precede new applicants; no vacancy while an eligible claim exists.
+- [x] Withdrawal before closing by entrant, recorded captain or owner (owner reason required); settlement across open events, latest closing first, ties ascending event code as text; no displacement of confirmations.
+- [x] Confirmation/waiting locks roster and captaincy and expires outstanding invitations; nobody in two active entries for one event; withdrawal unlocks, only confirmed releases place/allowance; repeat withdrawal has no effect or notice; fresh entry gets new ID and no former priority.
+- [x] Member history retains entry ID, event code, original roster/captain, submission and confirmation times and current status; promotion preserves ID and submission time.
+- [x] One dated notice per recipient per change (initial decision, promotion, withdrawal with reason, waiting expiry); rejected/repeated actions generate none; mark read; unread persists across sessions.
+- [x] Organizers inspect only own events: capacity, occupancy, vacancies, queue size, ordered claims, rosters, entry status and blocking members.
+- [x] Festival clock governs activity; each crossed closing expires invitations and waiting entries, unlocks waiting teams, confirmations stand.
+- [x] Atomic aggregate writes; duplicate submissions never create a second active entry; invalid/unauthorized actions leave records unchanged; refresh-current outcomes; role access; mobile navigation; direct links to each view.
+- [x] Seed leaves a workshop and a competition open; startup migration initializes Task 2 collections on existing production data without wiping users/events.
+- [ ] Task 2 external steps: deploy HTTPS, push same version to `main`, privately submit live/repository URLs, commit ID and administrator, both-organizer and participant access. Keep credentials out of GitHub.
